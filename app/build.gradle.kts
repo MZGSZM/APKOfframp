@@ -23,7 +23,10 @@ val hasSigning = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
 
 android {
     namespace = "com.mzgszm.apkofframp"
-    compileSdk = 37
+    // Compose 1.13 needs the 37.1 APIs at compile time. targetSdk below is separate and stays at 37.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.mzgszm.apkofframp"
