@@ -150,23 +150,21 @@ Prerequisites: JDK 17 or newer (CI uses 21) and the Android SDK. Android Studio 
 
 GitHub Actions has three workflows:
 
-- **CI** on every push and pull request: lint, unit tests (with copyparty), debug build. The debug APK is attached to the run.
+- **CI** on every push and pull request: lint, unit tests (with copyparty), a debug build and an unsigned release build. The debug APK is attached to the run.
 - **Emulator tests** on pull requests and `main`: instrumented tests on an API 35 emulator with KVM.
-- **Release** on a pushed tag like `v1.2.3`: builds the signed APK, checks its certificate, creates a signed build provenance attestation, and publishes a GitHub Release with the APK, its `.sha256`, and the attestation bundle (`.sigstore.json`). Attestations only work on public repositories unless the account has GitHub Enterprise Cloud.
+- **Release**, only when you run it by hand on a tag: builds the signed APK, checks its certificate, creates a signed build provenance attestation, and attaches the APK, its `.sha256`, and the attestation bundle (`.sigstore.json`) to that tag's GitHub Release. Attestations only work on public repositories unless the account has GitHub Enterprise Cloud.
 
-The version name comes from the tag. The version code is `major * 1000000 + minor * 1000 + patch`, so it always goes up.
+The version name comes from the tag. The version code is `major * 1000000 + minor * 1000 + patch`, so it goes up with every version. A pre-release such as `v1.2.3-rc1` has the same version code as `v1.2.3`, so the final release installs over it.
 
-### Cutting a release
+### Making a release
 
-Release notes are written from git, so they only list what changed since the previous `v*.*.*` tag:
+1. On `main`, check that `CHANGELOG.md` has an entry for the version, headed like `## [1.2.3] - 2027-01-15`, since the release notes are made from it. Move anything under `[Unreleased]` into it, and update the links at the bottom of the file.
+2. Go to Releases, draft a new release, create a new tag there on `main`, like `v1.2.3`, and publish it. For a test build, use a tag like `v1.2.3-rc1` and tick **Set as a pre-release**. It uses the same `1.2.3` entry.
+3. Go to Actions, click **Release**, click **Run workflow**, pick that tag under **Use workflow from**, and run it.
 
-1. Commit and push to `main` as usual. Each commit's subject line becomes one bullet in the notes, so write it for someone reading the release page.
-2. Tag the commit with an annotated tag: `git tag -a v1.2.3`. Your editor opens. The first line becomes the release summary and anything after a blank line goes under it.
-3. Push the tag: `git push origin v1.2.3`.
+Now the workflow builds from that tag, attaches the files to the release, names it, and writes its notes from `CHANGELOG.md`. Anything you typed in the release's title or description gets replaced. The release has no APK until the run finishes.
 
-The workflow finds the previous release tag on its own, lists every non-merge commit since then, and links the full diff. A plain `git tag v1.2.3` (or `-m v1.2.3`) works too; the notes just start at the commit list with no summary.
-
-DO NOT MOVE OR RE-PUSH AN OLD TAG. The notes are worked out from tag to tag, so rewriting one changes what the next release says.
+It stops before building anything, and says why, if you ran it on a branch, if the tag has no published release, if the pre-release box does not match the tag, or if `CHANGELOG.md` has no entry for the version. You can run it again on the same tag, which replaces the files.
 
 ### One-time signing setup
 
@@ -180,9 +178,9 @@ DO NOT MOVE OR RE-PUSH AN OLD TAG. The notes are worked out from tag to tag, so 
 5. In the repository settings, add these secrets: `OFFRAMP_KEYSTORE_BASE64` (contents of `keystore.b64`), `OFFRAMP_KEYSTORE_PASSWORD`, `OFFRAMP_KEY_ALIAS` (`offramp` here), `OFFRAMP_KEY_PASSWORD`.
 6. Add a repository variable `OFFRAMP_CERT_SHA256` with the digest from step 3. Colons and case do not matter.
 7. Delete `keystore.b64`.
-8. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+8. Make a release, using the steps above.
 
-The release job decodes the keystore into a temp file, deletes it after the build, and refuses to publish if the APK's certificate does not match `OFFRAMP_CERT_SHA256`. Only that job gets write access to the repository.
+The release job decodes the keystore into a temp file, deletes it after the build, and refuses to attach the APK if its certificate does not match `OFFRAMP_CERT_SHA256`. Only that job gets write access to the repository.
 
 Dependabot opens weekly pull requests for Gradle dependencies and Actions, and CI has to pass on each before you merge.
 
@@ -218,4 +216,6 @@ app/src/main/java/com/mzgszm/apkofframp/
 testapp/         tiny app the emulator test installs at two versions
 design/          logo.svg plus generate_icons.py, which writes logo.svg and the launcher,
                  themed and notification icons from one geometry (needs: pip install shapely)
+tools/           scripts the workflows run: release_notes.sh writes the notes from CHANGELOG.md,
+                 gradle_retry.sh runs Gradle again when a download fails
 ```

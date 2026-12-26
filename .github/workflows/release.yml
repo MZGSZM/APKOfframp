@@ -1,10 +1,19 @@
 name: Release
 
-# Runs only on a pushed tag such as v1.2.3. Tags come from people with push access,
-# never from forks, so the signing secrets are never exposed to outside code.
+# Builds the signed APK from a tag, attaches it to that tag's GitHub Release, and writes the
+# release's title and notes from CHANGELOG.md.
+#
+# Run it by hand once the release is published: Actions > Release > Run workflow, then pick the tag
+# under "Use workflow from". Running on the tag itself also puts the tag in the provenance
+# certificate, which is what the cosign command in the README checks.
+#
+# Tags: v1.2.3 for a release. v1.2.3-rc1 for a pre-release of 1.2.3, which uses the 1.2.3 entry in
+# CHANGELOG.md and must be marked as a pre-release on GitHub.
+#
+# Only people with write access can run this, never forks, so the signing secrets are never
+# exposed to outside code.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,70 +23,55 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write           # create the GitHub Release
+      contents: write           # attach files to the GitHub Release and write its notes
       id-token: write           # let the attestation step get a short-lived signing certificate
       attestations: write       # store the attestation on GitHub
       artifact-metadata: write  # record the attested APK as a build artifact
+    env:
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0   # full history and tags, so the notes step can find the previous release
-
-      - name: Read the version from the tag
-        id: version
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          case "$tag" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) printf 'Tag %s is not like v1.2.3\n' "$tag" >&2; exit 1 ;;
-          esac
-          version="${tag#v}"
-          printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { printf 'Bad version %s\n' "$version" >&2; exit 1; }
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-
-      # Notes cover only what changed since the previous release: the tag's own message (if it is an
-      # annotated tag), then every commit between the previous v*.*.* tag and this one.
-      - name: Write the release notes
-        id: notes
+      - name: Check the tag and its release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          notes="$RUNNER_TEMP/release-notes.md"
-          # checkout can store an annotated tag as a lightweight one, losing its message. Fetch the real tag object.
-          git fetch --force --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
-          # Nearest earlier release tag reachable from this one. Empty on the first release.
-          prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${tag}^" 2>/dev/null || true)
-          {
-            if [ "$(git cat-file -t "$tag")" = "tag" ]; then
-              subject=$(git tag -l --format='%(contents:subject)' "$tag")
-              body=$(git tag -l --format='%(contents:body)' "$tag" | sed '/-----BEGIN PGP SIGNATURE-----/,$d')
-              # A message that only repeats the tag name says nothing, so skip it.
-              if [ -n "$subject" ] && [ "$subject" != "$tag" ]; then
-                printf '%s\n\n' "$subject"
-                if [ -n "$body" ]; then printf '%s\n\n' "$body"; fi
-              fi
-            fi
-            if [ -n "$prev" ]; then
-              printf '## Changes since %s\n\n' "$prev"
-              range="${prev}..${tag}"
-            else
-              printf '## Changes\n\n'
-              range="$tag"
-            fi
-            git log --no-merges --reverse --format='- %s (%h)' "$range"
-            if [ -n "$prev" ]; then
-              printf '\n**Full diff:** https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$prev" "$tag"
-            fi
-          } > "$notes"
-          cat -- "$notes"
-          printf 'path=%s\n' "$notes" >> "$GITHUB_OUTPUT"
+          fail() { printf '::error::%s\n' "$1" >&2; exit 1; }
+          tag="$GITHUB_REF_NAME"
+          [ "$GITHUB_REF_TYPE" = tag ] ||
+            fail "This ran on the branch $tag, not a tag. Run it again and pick the tag under 'Use workflow from'."
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] ||
+            fail "$tag is not a version tag. Use v1.2.3, or v1.2.3-rc1 for a pre-release."
+          state=$(gh release view "$tag" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"') ||
+            fail "There is no GitHub release for $tag yet. Draft and publish it first, then run this again."
+          case "$tag" in *-*) want=true ;; *) want=false ;; esac
+          case "$state" in
+            "true "*) fail "The release for $tag is still a draft. Publish it, then run this again." ;;
+            "false $want") ;;
+            "false false") fail "$tag is a pre-release tag, but its release is not marked as one. Tick 'Set as a pre-release', then run this again." ;;
+            *) fail "$tag is a final release tag, but its release is marked as a pre-release. Untick that, then run this again." ;;
+          esac
+          printf 'VERSION=%s\n' "${tag#v}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # all tags, so the notes can link back to the previous release
+
+      # Before the build, so a missing entry fails right away.
+      - name: Write the release notes
+        run: |
+          set -euo pipefail
+          tools/release_notes.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/release-notes.md"
+          cat -- "$RUNNER_TEMP/release-notes.md"
 
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
 
+      # Basic caching is the open-source kind. The default one is closed source, under Gradle's own terms.
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       - name: Decode the keystore
         env:
@@ -95,13 +89,13 @@ jobs:
           OFFRAMP_KEYSTORE_PASSWORD: ${{ secrets.OFFRAMP_KEYSTORE_PASSWORD }}
           OFFRAMP_KEY_ALIAS: ${{ secrets.OFFRAMP_KEY_ALIAS }}
           OFFRAMP_KEY_PASSWORD: ${{ secrets.OFFRAMP_KEY_PASSWORD }}
-        run: ./gradlew --stacktrace :app:assembleRelease -PofframpVersion=${{ steps.version.outputs.version }}
+        run: tools/gradle_retry.sh --stacktrace :app:assembleRelease "-PofframpVersion=$VERSION"
 
       - name: Remove the keystore
         if: always()
         run: rm -f -- "$RUNNER_TEMP/release.jks"
 
-      # A wrong or missing key must never publish: compare the certificate with the stored digest.
+      # A wrong or missing key must never ship: compare the certificate with the stored digest.
       - name: Verify the signature and certificate
         env:
           EXPECTED: ${{ vars.OFFRAMP_CERT_SHA256 }}
@@ -116,7 +110,7 @@ jobs:
           # The line prefix differs between apksigner versions and signing schemes, so match the digest
           # line by its label and take the 64 hex characters after it.
           actual=$(printf '%s\n' "$certs" | LC_ALL=C grep -i 'SHA-256 digest' | head -n 1 | LC_ALL=C sed 's/.*[Dd]igest:[[:space:]]*//' | tr -d ': \r')
-          if ! printf '%s' "$actual" | LC_ALL=C grep -Eq '^[0-9A-Fa-f]{64}$'; then
+          if ! [[ $actual =~ ^[0-9A-Fa-f]{64}$ ]]; then
             printf 'Could not read a SHA-256 certificate digest from apksigner output above (got "%s")\n' "$actual" >&2
             exit 1
           fi
@@ -134,7 +128,7 @@ jobs:
       - name: Name the APK and write its checksum
         run: |
           set -euo pipefail
-          out="apkofframp-${{ steps.version.outputs.version }}.apk"
+          out="apkofframp-$VERSION.apk"
           cp app/build/outputs/apk/release/app-release.apk "$out"
           sha256sum "$out" > "$out.sha256"
 
@@ -144,17 +138,19 @@ jobs:
         id: attest
         uses: actions/attest@v4
         with:
-          subject-path: apkofframp-${{ steps.version.outputs.version }}.apk
+          subject-path: apkofframp-${{ env.VERSION }}.apk
 
-      - name: Attach the attestation bundle
-        run: cp -- "${{ steps.attest.outputs.bundle-path }}" "apkofframp-${{ steps.version.outputs.version }}.apk.sigstore.json"
+      - name: Name the attestation bundle
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp -- "$BUNDLE" "apkofframp-$VERSION.apk.sigstore.json"
 
-      - name: Publish the GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            apkofframp-${{ steps.version.outputs.version }}.apk
-            apkofframp-${{ steps.version.outputs.version }}.apk.sha256
-            apkofframp-${{ steps.version.outputs.version }}.apk.sigstore.json
-          body_path: ${{ steps.notes.outputs.path }}
-          fail_on_unmatched_files: true
+      # --clobber replaces the files, so running this again on the same tag works.
+      - name: Attach the files and write the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk="apkofframp-$VERSION.apk"
+          gh release upload "$GITHUB_REF_NAME" "$apk" "$apk.sha256" "$apk.sigstore.json" --clobber
+          gh release edit "$GITHUB_REF_NAME" --title "APK Offramp $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
