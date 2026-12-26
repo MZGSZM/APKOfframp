@@ -23,7 +23,10 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v5
+      # Basic caching is the open-source kind. The default one is closed source, under Gradle's own terms.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       # The copyparty end-to-end tests run against a throwaway server.
       - uses: actions/setup-python@v7
@@ -32,11 +35,13 @@ jobs:
       - name: Install copyparty
         run: python -m pip install --upgrade copyparty
 
-      - name: Lint, unit tests, debug build
+      # The release build is here (unsigned) because shrinking can break an app that is fine in debug,
+      # and the Release workflow only runs once a release is already public.
+      - name: Lint, unit tests, debug and release builds
         env:
           REQUIRE_COPYPARTY: "1"
           COPYPARTY_PYTHON: python
-        run: ./gradlew --stacktrace :app:lintDebug :app:testDebugUnitTest :app:assembleDebug
+        run: tools/gradle_retry.sh --stacktrace :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
