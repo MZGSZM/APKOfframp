@@ -24,7 +24,10 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      # Basic caching is the open-source kind. The default one is closed source, under Gradle's own terms.
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       - name: Enable KVM
         run: |
@@ -35,11 +38,11 @@ jobs:
       # Two versions of a tiny app, so the test can install, update, and detect.
       - name: Build the test app at version 1 and 2
         run: |
-          ./gradlew :testapp:assembleDebug -PtestappVersion=1
+          tools/gradle_retry.sh :testapp:assembleDebug -PtestappVersion=1
           cp testapp/build/outputs/apk/debug/testapp-debug.apk "$RUNNER_TEMP/offramp-testapp-v1.apk"
-          ./gradlew :testapp:assembleDebug -PtestappVersion=2
+          tools/gradle_retry.sh :testapp:assembleDebug -PtestappVersion=2
           cp testapp/build/outputs/apk/debug/testapp-debug.apk "$RUNNER_TEMP/offramp-testapp-v2.apk"
-          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+          tools/gradle_retry.sh :app:assembleDebug :app:assembleDebugAndroidTest
 
       - name: Run instrumented tests
         uses: reactivecircus/android-emulator-runner@v2
@@ -52,7 +55,7 @@ jobs:
           script: |
             adb push "$RUNNER_TEMP/offramp-testapp-v1.apk" /data/local/tmp/offramp-testapp-v1.apk
             adb push "$RUNNER_TEMP/offramp-testapp-v2.apk" /data/local/tmp/offramp-testapp-v2.apk
-            ./gradlew :app:connectedDebugAndroidTest
+            tools/gradle_retry.sh :app:connectedDebugAndroidTest
 
       - name: Upload reports
         if: always()
