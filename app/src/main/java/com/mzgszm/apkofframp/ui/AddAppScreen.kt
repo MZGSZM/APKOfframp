@@ -1,5 +1,9 @@
 package com.mzgszm.apkofframp.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,8 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,7 +34,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,7 +84,7 @@ fun AddAppScreen(onBack: () -> Unit, onAdded: (String) -> Unit) {
             )
         },
     ) { inner ->
-        Column(Modifier.fillMaxSize().padding(inner)) {
+        Column(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner).imePadding()) {
             PrimaryTabRow(selectedTabIndex = tab) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Installed apps") })
                 Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("By package ID") })
@@ -89,6 +94,8 @@ fun AddAppScreen(onBack: () -> Unit, onAdded: (String) -> Unit) {
     }
 
     val destinations by g.dao.observeDestinations().collectAsStateWithLifecycle(emptyList())
+    // Uploads work without it, so the answer changes nothing here. Settings has a button to turn it on later.
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     pending?.let { c ->
         var uploadNow by remember(c) { mutableStateOf(true) }
@@ -121,10 +128,7 @@ fun AddAppScreen(onBack: () -> Unit, onAdded: (String) -> Unit) {
                             }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Upload the installed version now", Modifier.weight(1f))
-                        Switch(checked = uploadNow, onCheckedChange = { uploadNow = it })
-                    }
+                    SwitchRow("Upload the installed version now", uploadNow) { uploadNow = it }
                     if (!uploadNow) {
                         Text("The installed version becomes the baseline. Only later updates upload.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -138,6 +142,7 @@ fun AddAppScreen(onBack: () -> Unit, onAdded: (String) -> Unit) {
                         try {
                             g.repo.addApp(c.pkg, c.label, uploadNow, destId)
                             pending = null
+                            if (Build.VERSION.SDK_INT >= 33 && !g.notifier.canPost()) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                             onAdded(c.pkg)
                         } catch (e: Exception) {
                             error = e.message
@@ -170,11 +175,10 @@ private fun InstalledPicker(onPick: (Candidate) -> Unit) {
             placeholder = { Text("Search by name or package") },
             singleLine = true,
         )
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Show system apps", Modifier.weight(1f))
-            Switch(checked = settings.showSystemApps, onCheckedChange = { on ->
+        Box(Modifier.padding(horizontal = 16.dp)) {
+            SwitchRow("Show system apps", settings.showSystemApps) { on ->
                 scope.launch { g.settings.update { it.copy(showSystemApps = on) } }
-            })
+            }
         }
         val list = all
         if (list == null) {

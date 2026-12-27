@@ -15,7 +15,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.mzgszm.apkofframp.MainActivity
 import com.mzgszm.apkofframp.R
-import java.util.UUID
 
 /**
  * Channel IDs are permanent. If a default ever has to change, delete the old channel
@@ -86,7 +85,7 @@ class Notifier(private val context: Context) {
         return PendingIntent.getActivity(context, pkg.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    fun progress(pkg: String, label: String, version: String, sent: Long, total: Long, cancel: PendingIntent?) {
+    fun progress(pkg: String, label: String, version: String, sent: Long, total: Long) {
         val pct = if (total > 0) ((sent * 100) / total).toInt() else 0
         val b = NotificationCompat.Builder(context, Channels.PROGRESS)
             .setSmallIcon(R.drawable.ic_stat_offramp)
@@ -98,7 +97,7 @@ class Notifier(private val context: Context) {
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setContentIntent(openDetail(pkg))
-        cancel?.let { b.addAction(0, "Cancel", it) }
+            .addAction(0, "Cancel", action(CancelReceiver.intent(context, pkg), "cancel$pkg"))
         post(progressId(pkg), b.build())
     }
 
@@ -136,15 +135,15 @@ class Notifier(private val context: Context) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(openDetail(pkg))
             .setCategory(NotificationCompat.CATEGORY_ERROR)
-        if (retry) {
-            val pi = PendingIntent.getBroadcast(
-                context, ("retry$pkg").hashCode(), RetryReceiver.intent(context, pkg),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            b.addAction(0, "Retry", pi)
-        }
+            // The same failure again later updates the notification quietly.
+            .setOnlyAlertOnce(true)
+        if (retry) b.addAction(0, "Retry", action(RetryReceiver.intent(context, pkg), "retry$pkg"))
         post(attentionId(pkg), b.build())
     }
+
+    private fun action(intent: Intent, key: String): PendingIntent = PendingIntent.getBroadcast(
+        context, key.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     /** Certificate warnings get their own ID so a later failure does not replace them. */
     fun certChanged(pkg: String, label: String, version: String) {
@@ -183,7 +182,5 @@ class Notifier(private val context: Context) {
         fun completedId(pkg: String) = ("done$pkg").hashCode()
         fun attentionId(pkg: String) = ("attn$pkg").hashCode()
         fun mib(b: Long) = "%.1f MiB".format(b / 1_048_576.0)
-        fun cancelIntent(context: Context, id: UUID): PendingIntent =
-            androidx.work.WorkManager.getInstance(context).createCancelPendingIntent(id)
     }
 }

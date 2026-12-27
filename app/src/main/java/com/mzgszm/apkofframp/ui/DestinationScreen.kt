@@ -1,15 +1,23 @@
 package com.mzgszm.apkofframp.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -20,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -32,19 +41,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.mzgszm.apkofframp.R
 import com.mzgszm.apkofframp.core.RemoteConfig
 import com.mzgszm.apkofframp.data.DestinationEntity
 import com.mzgszm.apkofframp.graph
+import com.mzgszm.apkofframp.system.LocalNetwork
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Edit or create a destination. id 0 means new. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -52,32 +68,36 @@ import kotlinx.coroutines.launch
 fun DestinationScreen(id: Long, onBack: () -> Unit) {
     val g = LocalContext.current.graph
     val scope = rememberCoroutineScope()
-    var loaded by remember { mutableStateOf(id == 0L) }
+    // What is typed survives rotation and Android closing the app in the background. [filled] says the fields already
+    // came from the database once, so a restore does not overwrite the edits.
+    var savedId by rememberSaveable { mutableStateOf(id) }
+    var filled by rememberSaveable { mutableStateOf(id == 0L) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var url by rememberSaveable { mutableStateOf("") }
+    var clearPassword by rememberSaveable { mutableStateOf(false) }
+    var maxMiB by rememberSaveable { mutableStateOf("32") }
+    var isDefault by rememberSaveable { mutableStateOf(false) }
+    // The password is the exception. rememberTextFieldState would write it into the saved state on disk.
+    val password = remember { TextFieldState() }
     var row by remember { mutableStateOf(DestinationEntity(name = "", baseUrl = "")) }
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var clearPassword by remember { mutableStateOf(false) }
-    var maxMiB by remember { mutableStateOf("32") }
-    var allowHttp by remember { mutableStateOf(false) }
-    var isDefault by remember { mutableStateOf(false) }
-    var savedId by remember { mutableStateOf(id) }
     var busy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    LaunchedEffect(id) {
-        if (id != 0L) {
-            g.dao.destination(id)?.let { d ->
-                row = d; name = d.name; url = d.baseUrl; maxMiB = d.maxRequestMiB.toString()
-                allowHttp = d.allowHttp; isDefault = d.isDefault
-            }
-            loaded = true
+    LaunchedEffect(Unit) {
+        val d = g.dao.destination(savedId) ?: return@LaunchedEffect
+        row = d
+        if (!filled) {
+            name = d.name; url = d.baseUrl; maxMiB = d.maxRequestMiB.toString(); isDefault = d.isDefault
+            filled = true
         }
+    }
+    LaunchedEffect(password) {
+        snapshotFlow { password.text.isNotEmpty() }.collect { typed -> if (typed) clearPassword = false }
     }
 
     val urlError: String? = if (url.isBlank()) null else runCatching {
-        RemoteConfig(url, null, RemoteConfig.mib(maxMiB.toIntOrNull() ?: 32), allowHttp); null
+        RemoteConfig(url, null, RemoteConfig.mib(maxMiB.toIntOrNull()?.takeIf { it >= 1 } ?: 32)); null
     }.getOrElse { it.message }
     val mib = maxMiB.toIntOrNull()
     val valid = url.isNotBlank() && urlError == null && mib != null && mib >= 1
@@ -85,27 +105,50 @@ fun DestinationScreen(id: Long, onBack: () -> Unit) {
     suspend fun save(): DestinationEntity {
         val pw = when {
             clearPassword -> ""
-            password.isNotEmpty() -> password
+            password.text.isNotEmpty() -> password.text.toString()
             else -> null
         }
         val d = row.copy(
             id = savedId, name = name.ifBlank { "Default" }, baseUrl = url.trim(),
-            maxRequestMiB = mib ?: 32, allowHttp = allowHttp, isDefault = isDefault,
+            maxRequestMiB = mib ?: 32, isDefault = isDefault,
         )
         val newId = g.repo.saveDestination(d, pw)
         savedId = newId
-        password = ""
+        password.clearText()
         clearPassword = false
         val fresh = g.dao.destination(newId)!!
         row = fresh
+        url = fresh.baseUrl
         isDefault = fresh.isDefault
         return fresh
+    }
+
+    // Android 17 asks the user before an app may reach a server at home. Asked here, and only for such a server.
+    var answer by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    val askLocalNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { answer?.complete(it) }
+    suspend fun mayConnect(): Boolean {
+        val host = RemoteConfig(url, null, RemoteConfig.MIN_REQUEST_BYTES).host
+        if (!withContext(Dispatchers.IO) { g.localNetwork.blocks(host) }) return true
+        val waiting = CompletableDeferred<Boolean>()
+        answer = waiting
+        askLocalNetwork.launch(LocalNetwork.PERMISSION)
+        return waiting.await()
     }
 
     val runTask: (String, suspend (DestinationEntity) -> String) -> Unit = { label, block ->
         scope.launch {
             busy = true
-            result = try { block(save()) } catch (e: Exception) { "$label failed: ${e.message ?: e.javaClass.simpleName}" }
+            result = try {
+                // Asked before saving, since saving starts uploads that were waiting for this destination.
+                val allowed = mayConnect()
+                val saved = save()
+                if (allowed) block(saved)
+                else "Saved, but this server is on your local network, and Android blocks that until you allow it in Offramp's app permissions."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "$label failed: ${e.message ?: e.javaClass.simpleName}"
+            }
             busy = false
         }
     }
@@ -123,9 +166,10 @@ fun DestinationScreen(id: Long, onBack: () -> Unit) {
             )
         },
     ) { inner ->
-        if (!loaded) return@Scaffold
+        if (!filled) return@Scaffold
         Column(
-            Modifier.fillMaxSize().padding(inner).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner).imePadding()
+                .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -138,33 +182,25 @@ fun DestinationScreen(id: Long, onBack: () -> Unit) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
-                password, { password = it; if (it.isNotEmpty()) clearPassword = false },
+            OutlinedSecureTextField(
+                state = password,
                 label = { Text("Password") },
                 placeholder = { Text(if (row.passwordEnc != null) "Saved. Leave blank to keep it." else "Optional") },
                 supportingText = { Text("Sent in the PW header. copyparty wants the account password alone, or user:password if the server runs with --usernames.") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (row.passwordEnc != null) {
-                SwitchRow("Remove the saved password", clearPassword) { clearPassword = it; if (it) password = "" }
+                SwitchRow("Remove the saved password", clearPassword) { clearPassword = it; if (it) password.clearText() }
             }
             OutlinedTextField(
                 maxMiB, { maxMiB = it.filter(Char::isDigit).take(5) },
                 label = { Text("Maximum request size (MiB)") },
-                supportingText = { Text("Larger chunks are sent in pieces of this size, for proxies that cap requests.") },
+                supportingText = { Text("No request is larger than this. Set it to what your reverse proxy allows.") },
                 isError = mib == null || mib < 1,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            SwitchRow("Allow unencrypted HTTP", allowHttp) { allowHttp = it }
-            if (allowHttp) {
-                Text("The password and files travel in the clear over HTTP. Only use this on a network you trust.",
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
             SwitchRow("Default destination", isDefault, enabled = !row.isDefault) { isDefault = it }
             if (row.isDefault) {
                 Text("Apps set to Default upload here. To change that, turn this on for another destination.",
@@ -193,8 +229,8 @@ fun DestinationScreen(id: Long, onBack: () -> Unit) {
                         }, enabled = valid && !busy) { Text("Test connection") }
                         OutlinedButton(onClick = {
                             runTask("Test request size") { d ->
-                                g.repo.testRequestSize(d)
-                                "A ${d.maxRequestMiB} MiB request went through."
+                                val note = g.repo.testRequestSize(d)
+                                "A ${d.maxRequestMiB} MiB request went through." + (note?.let { " $it" } ?: "")
                             }
                         }, enabled = valid && !busy) { Text("Test request size") }
                     }
@@ -223,10 +259,15 @@ fun DestinationScreen(id: Long, onBack: () -> Unit) {
 
 private fun mark(ok: Boolean) = if (ok) "OK" else "missing"
 
+/** The whole row is the switch, so TalkBack reads the label with it. */
 @Composable
 fun SwitchRow(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(label, Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }

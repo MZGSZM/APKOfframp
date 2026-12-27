@@ -37,8 +37,8 @@ class DatabaseLinksTest {
     private suspend fun publish(code: Long, archived: List<Archived>, pruned: List<List<String>>) {
         val live = dao.liveVersions(pkg)
         val result = PublishResult(folder + "$pkg.apk", archived, pruned, emptyList(), false, "hash")
-        val updates = Ledger.afterPublish(remote, folder, live.map {
-            KeptLink(it.id, it.remotePath, it.url, it.state == VersionState.CURRENT, false)
+        val updates = Ledger.afterPublish(remote, folder, code, live.map {
+            KeptLink(it.id, it.versionCode, it.remotePath, it.url, it.state == VersionState.CURRENT, false)
         }, result)
         val upload = UploadEntity(workId = "w$code", packageName = pkg, displayName = "X", versionCode = code,
             versionName = "1.$code", startTime = code)
@@ -54,6 +54,7 @@ class DatabaseLinksTest {
     }
 
     @Test fun linksFollowRotationAndPruning() = runBlocking {
+        dao.upsertApp(AppEntity(pkg, "X"))
         publish(1, emptyList(), emptyList())
         var v = dao.observeVersions(pkg).first()
         assertEquals(1, v.size)
@@ -92,6 +93,30 @@ class DatabaseLinksTest {
         assertEquals("custom", row.pathOverride)
         assertEquals(5, row.keepVersions)
         assertEquals(9L, row.lastVersionCode)
+    }
+
+    /** The move asks for a resend. An upload to the old place that finishes late must not swallow it. */
+    @Test fun anUploadToTheOldPlaceKeepsTheResendForTheNewOne() = runBlocking {
+        val second = dao.saveDestination(DestinationEntity(name = "Second", baseUrl = "https://second/apks/"))
+        dao.upsertApp(AppEntity(pkg, "X"))
+        dao.requestResend(pkg)
+        val before = dao.app(pkg)!!
+        val upload = UploadEntity(workId = "w1", packageName = pkg, displayName = "X", versionCode = 1, versionName = "1", startTime = 1)
+        val row = upload.copy(id = dao.insertUpload(upload))
+
+        dao.recordPublished(before.copy(lastVersionCode = 1), emptyList(), null, row)
+        assertEquals("done, so nothing is left to send", false, dao.app(pkg)!!.resend)
+
+        dao.setAppSettings(pkg, second, null, null)
+        dao.requestResend(pkg)
+        dao.recordPublished(before.copy(lastVersionCode = 1), emptyList(), null, row)
+        assertEquals(true, dao.app(pkg)!!.resend)
+    }
+
+    @Test fun anUploadThatFinishesAfterTheAppWasRemovedRecordsNothing() = runBlocking {
+        publish(1, emptyList(), emptyList())
+        assertEquals(null, dao.app(pkg))
+        assertEquals(emptyList<VersionEntity>(), dao.observeVersions(pkg).first())
     }
 
     @Test fun theDefaultCannotBeSwitchedOffDirectly() = runBlocking {

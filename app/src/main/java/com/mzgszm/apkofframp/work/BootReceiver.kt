@@ -6,7 +6,10 @@ import android.content.Intent
 import com.mzgszm.apkofframp.graph
 import kotlinx.coroutines.launch
 
-/** Re-schedules the sweep after a reboot or an Offramp update, and runs one right away. */
+/**
+ * Re-schedules the sweep after a reboot or an Offramp update, and runs one right away.
+ * An update also stops instant mode, so that is started again. Android allows it for this broadcast.
+ */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
@@ -17,8 +20,10 @@ class BootReceiver : BroadcastReceiver() {
         val g = context.graph
         g.scope.launch {
             try {
-                Work.schedulePeriodic(context, g.settings.current().sweepMinutes)
+                val settings = g.settings.current()
+                Work.schedulePeriodic(context, settings.sweepMinutes)
                 Work.sweepNow(context)
+                if (settings.instantMode && intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) InstantModeService.start(context)
             } finally {
                 pending.finish()
             }

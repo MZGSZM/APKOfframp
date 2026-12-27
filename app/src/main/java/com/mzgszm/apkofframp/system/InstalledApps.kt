@@ -42,8 +42,8 @@ class InstalledApps(private val context: Context) {
             @Suppress("DEPRECATION")
             pm.getInstalledPackages(0)
         }
-        return infos.mapNotNull(::toSnapshot)
-            .filter { includeSystem || !it.isSystem }
+        // Filter before reading labels. Each label opens that app's resources, and most installed apps are system apps.
+        return infos.filter { includeSystem || !isSystem(it) }.mapNotNull(::toSnapshot)
             .sortedWith(compareBy<InstalledSnapshot>({ it.isSystem }, { it.label.lowercase() }))
     }
 
@@ -100,9 +100,11 @@ class InstalledApps(private val context: Context) {
             sourceDir = source,
             splitSourceDirs = ai.splitSourceDirs?.toList() ?: emptyList(),
             splitNames = ai.splitNames?.toList() ?: emptyList(),
-            isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
+            isSystem = isSystem(info),
         )
     }
+
+    private fun isSystem(info: PackageInfo) = ((info.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
 
     companion object {
         fun sha256Hex(bytes: ByteArray): String =

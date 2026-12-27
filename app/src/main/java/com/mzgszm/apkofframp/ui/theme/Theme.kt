@@ -1,6 +1,7 @@
 package com.mzgszm.apkofframp.ui.theme
 
 import android.os.Build
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -9,8 +10,11 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import com.mzgszm.apkofframp.data.ThemeMode
 
 // Fallback schemes for Android 8-11 and for dynamic color turned off.
@@ -96,6 +100,16 @@ fun OfframpTheme(mode: ThemeMode = ThemeMode.SYSTEM, dynamic: Boolean = true, co
         dynamic && supportsDynamic() -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
         dark -> FallbackDark
         else -> FallbackLight
+    }
+    // The system bar icons follow the theme picked in the app, which can differ from the phone's.
+    val view = LocalView.current
+    LocalActivity.current?.window?.let { window ->
+        SideEffect {
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
     }
     MaterialTheme(colorScheme = scheme, content = content)
 }

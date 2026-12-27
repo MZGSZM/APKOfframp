@@ -10,6 +10,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -79,16 +80,17 @@ fun OfframpNav(openPkg: String?, onOpened: () -> Unit) {
                 SettingsScreen(inner, onEditDestination = { nav.navigate(Routes.destination(it)) })
             }
             composable(Routes.ADD) {
-                AddAppScreen(onBack = { nav.popBackStack() }, onAdded = { pkg ->
+                // dropUnlessResumed ignores a second tap while the screen is already leaving. It would close the next one too.
+                AddAppScreen(onBack = dropUnlessResumed { nav.popBackStack() }, onAdded = { pkg ->
                     nav.popBackStack()
                     nav.navigate(Routes.detail(pkg))
                 })
             }
             composable(Routes.DETAIL, arguments = listOf(navArgument("pkg") { type = NavType.StringType })) { e ->
-                DetailScreen(e.arguments?.getString("pkg").orEmpty(), onBack = { nav.popBackStack() })
+                DetailScreen(e.arguments?.getString("pkg").orEmpty(), onBack = dropUnlessResumed { nav.popBackStack() })
             }
             composable(Routes.DEST, arguments = listOf(navArgument("id") { type = NavType.LongType })) { e ->
-                DestinationScreen(e.arguments?.getLong("id") ?: 0L, onBack = { nav.popBackStack() })
+                DestinationScreen(e.arguments?.getLong("id") ?: 0L, onBack = dropUnlessResumed { nav.popBackStack() })
             }
         }
     }

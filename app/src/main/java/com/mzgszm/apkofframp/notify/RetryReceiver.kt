@@ -14,8 +14,10 @@ class RetryReceiver : BroadcastReceiver() {
         val g = context.graph
         g.scope.launch {
             try {
-                g.notifier.cancelAttention(pkg)
-                g.repo.retry(pkg)
+                val problem = g.repo.retry(pkg)
+                // Taking the notification away without fixing anything would hide the problem.
+                if (problem == null) g.notifier.cancelAttention(pkg)
+                else g.notifier.attention(pkg, "Still not working: ${g.dao.app(pkg)?.displayName ?: pkg}", problem, retry = true)
             } finally {
                 pending.finish()
             }

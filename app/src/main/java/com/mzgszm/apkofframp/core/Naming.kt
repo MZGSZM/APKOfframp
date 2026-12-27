@@ -15,8 +15,11 @@ object Naming {
     fun shouldUpload(installedCode: Long, lastUploadedCode: Long?): Boolean =
         lastUploadedCode == null || installedCode > lastUploadedCode
 
-    /** One WorkManager unique name per package and version, so a sweep and instant mode cannot double up. */
-    fun uploadWorkName(pkg: String, versionCode: Long): String = "upload:$pkg:$versionCode"
+    /**
+     * One WorkManager unique name per package, so an app never has two uploads at once. Two versions
+     * uploading side by side could finish in the wrong order and leave the older one as the current file.
+     */
+    fun uploadWorkName(pkg: String): String = "upload:$pkg"
 
     fun extension(isSplit: Boolean): String = if (isSplit) "apks" else "apk"
 
@@ -27,8 +30,12 @@ object Naming {
 
     fun stagingName(versionCode: Long, stable: String): String = ".incoming-$versionCode-$stable.part"
 
+    /**
+     * Our staging names, plus what copyparty makes of them: `-<time>-<ip>.part` at the end when the name was
+     * taken by different content, `.PARTIAL` while it is incomplete, and a second dot with --dotpart.
+     */
     fun isStagingFor(name: String, pkg: String): Boolean =
-        name.startsWith(".incoming-") && (name.endsWith("-$pkg.apk.part") || name.endsWith("-$pkg.apks.part"))
+        Regex("""\.{1,2}incoming-\d+-${Regex.escape(pkg)}\.apks?\.part(-.*|\.PARTIAL)?""").matches(name)
 
     /** `<package>_<versionName>_<versionCode>.<ext>`, with `~n` before the extension on a name clash. */
     fun archiveName(pkg: String, versionName: String?, versionCode: Long, ext: String, dup: Int = 0): String {
@@ -43,9 +50,13 @@ object Naming {
         return cleaned.ifEmpty { "unknown" }
     }
 
-    /** Reads the version code back out of an archived name, or null if the name is not ours. */
-    fun versionCodeFromArchive(pkg: String, name: String): Long? {
+    /**
+     * Reads the version code back out of an archived name, or null if the name is not ours.
+     * [neighbors] are other packages in the same folder: com.x.app_pro's files also start with "com.x.app_".
+     */
+    fun versionCodeFromArchive(pkg: String, name: String, neighbors: Collection<String> = emptyList()): Long? {
         if (!name.startsWith("${pkg}_")) return null
+        if (neighbors.any { it.startsWith("${pkg}_") && name.startsWith("${it}_") }) return null
         val ext = extensionOf(name)
         if (ext != "apk" && ext != "apks") return null
         val stem = name.substringBeforeLast('.')

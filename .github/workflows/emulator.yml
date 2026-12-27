@@ -17,15 +17,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 21
 
       # Basic caching is the open-source kind. The default one is closed source, under Gradle's own terms.
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
 
@@ -44,8 +44,20 @@ jobs:
           cp testapp/build/outputs/apk/debug/testapp-debug.apk "$RUNNER_TEMP/offramp-testapp-v2.apk"
           tools/gradle_retry.sh :app:assembleDebug :app:assembleDebugAndroidTest
 
+      # A throwaway server for UploadTest. The emulator reaches this machine as 10.0.2.2. copyparty speaks HTTPS on
+      # the same port with a self-signed certificate.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+      - name: Start a copyparty server
+        run: |
+          python -m pip install --upgrade copyparty
+          mkdir -p "$RUNNER_TEMP/share"
+          nohup python -m copyparty -i 127.0.0.1 -p 3923 -a zack:hunter -v "$RUNNER_TEMP/share:apks:rwmd.,zack" -e2d --no-ansi > "$RUNNER_TEMP/copyparty.log" 2>&1 &
+          curl --insecure --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors --output /dev/null "https://127.0.0.1:3923/apks/?ls&pw=hunter"
+
       - name: Run instrumented tests
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           target: default
@@ -55,11 +67,19 @@ jobs:
           script: |
             adb push "$RUNNER_TEMP/offramp-testapp-v1.apk" /data/local/tmp/offramp-testapp-v1.apk
             adb push "$RUNNER_TEMP/offramp-testapp-v2.apk" /data/local/tmp/offramp-testapp-v2.apk
-            tools/gradle_retry.sh :app:connectedDebugAndroidTest
+            tools/gradle_retry.sh :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireTestApks=1 -Pandroid.testInstrumentationRunnerArguments.server=https://10.0.2.2:3923/apks/
+
+      # The Gradle output does not say how many tests ran or were skipped.
+      - name: Show the test counts and failures
+        if: always()
+        run: |
+          find app/build/outputs/androidTest-results -name 'TEST-*.xml' -exec \
+            grep -hE -A6 '<testsuite |<failure|<skipped' {} + || printf 'No test results found\n'
+          tail -n 60 "$RUNNER_TEMP/copyparty.log"
 
       - name: Upload reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: instrumented-reports
           path: app/build/reports/androidTests/

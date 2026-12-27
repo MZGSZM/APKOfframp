@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -47,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.Lifecycle
@@ -80,9 +82,13 @@ fun SettingsScreen(outer: PaddingValues, onEditDestination: (Long) -> Unit) {
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
 
     val update: ((Settings) -> Settings) -> Unit = { t -> scope.launch { g.settings.update(t) } }
+    // In the app's scope, since leaving this screen must not stop it between saving and applying.
+    val updateNetwork: ((Settings) -> Settings) -> Unit = { t ->
+        g.scope.launch { g.settings.update(t); g.repo.applyNetworkSettings() }
+    }
 
     Scaffold(
-        modifier = Modifier.padding(bottom = outer.calculateBottomPadding()),
+        modifier = Modifier.insideTabs(outer),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = { TopAppBar(title = { Text("Settings") }) },
     ) { inner ->
@@ -92,26 +98,24 @@ fun SettingsScreen(outer: PaddingValues, onEditDestination: (Long) -> Unit) {
                 item(key = "d${d.id}") {
                     ListItem(
                         modifier = Modifier.clickable { onEditDestination(d.id) },
-                        headlineContent = { Text(d.name + if (d.isDefault) "  ·  default" else "") },
                         supportingContent = {
                             Text(
                                 d.baseUrl + when {
-                                    d.authFailed -> "\nPassword rejected. Edit to retry."
+                                    d.authFailed -> "\nLogin refused. Edit it to try again now. Offramp tries again every hour."
                                     d.lastTestSummary != null -> "\n${d.lastTestSummary}"
                                     else -> "\nNot tested yet"
                                 },
                                 color = if (d.authFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
-                    )
+                    ) { Text(d.name + if (d.isDefault) "  ·  default" else "") }
                 }
             }
             item {
                 ListItem(
                     modifier = Modifier.clickable { onEditDestination(0L) },
                     leadingContent = { Icon(painterResource(R.drawable.ic_add), null) },
-                    headlineContent = { Text(if (destinations.isEmpty()) "Add the default destination" else "Add destination") },
-                )
+                ) { Text(if (destinations.isEmpty()) "Add the default destination" else "Add destination") }
             }
 
             item { Header("Behavior") }
@@ -126,8 +130,8 @@ fun SettingsScreen(outer: PaddingValues, onEditDestination: (Long) -> Unit) {
                     update { it.copy(settleSeconds = v) }
                 }
             }
-            item { SwitchItem("Wi-Fi only", "Uploads wait for an unmetered network", s.wifiOnly) { v -> update { it.copy(wifiOnly = v) } } }
-            item { SwitchItem("Charging only", "Uploads wait until the phone is charging", s.chargingOnly) { v -> update { it.copy(chargingOnly = v) } } }
+            item { SwitchItem("Wi-Fi only", "Uploads wait for an unmetered network", s.wifiOnly) { v -> updateNetwork { it.copy(wifiOnly = v) } } }
+            item { SwitchItem("Charging only", "Uploads wait until the phone is charging", s.chargingOnly) { v -> updateNetwork { it.copy(chargingOnly = v) } } }
             item {
                 ChoiceItem("Default versions kept", keepLabel(s.defaultKeep), listOf(0, 1, 2, 3, 5, 10, 20, Naming.KEEP_ALL), ::keepLabel) { v ->
                     update { it.copy(defaultKeep = v) }
@@ -183,37 +187,33 @@ fun SettingsScreen(outer: PaddingValues, onEditDestination: (Long) -> Unit) {
                 item(key = ch.id) {
                     ListItem(
                         modifier = Modifier.clickable { ctx.startActivity(channelSettings(ctx, ch.id)) },
-                        headlineContent = { Text(stringResource(ch.nameRes)) },
                         supportingContent = { Text(stringResource(ch.descRes)) },
-                    )
+                    ) { Text(stringResource(ch.nameRes)) }
                 }
             }
             item {
                 ListItem(
                     modifier = Modifier.clickable(enabled = !batteryExempt) { ctx.startActivity(batteryIntent(ctx)) },
-                    headlineContent = { Text("Battery optimization") },
                     supportingContent = {
                         Text(if (batteryExempt) "Offramp is exempt, so sweeps run on time."
                         else "Tap to exempt Offramp. Without it, Android can delay sweeps for hours.")
                     },
-                )
+                ) { Text("Battery optimization") }
             }
 
             item { Header("About") }
             item {
                 val info = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0) }
                 ListItem(
-                    headlineContent = { Text("Version") },
                     supportingContent = { Text("${info.versionName} (${PackageInfoCompat.getLongVersionCode(info)})") },
-                )
+                ) { Text("Version") }
             }
             item {
                 val url = stringResource(R.string.github_url)
                 ListItem(
                     modifier = Modifier.clickable { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) },
-                    headlineContent = { Text("Source code on GitHub") },
                     supportingContent = { Text(url) },
-                )
+                ) { Text("Source code on GitHub") }
             }
         }
     }
@@ -227,14 +227,14 @@ private fun Header(text: String) {
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 4.dp))
 }
 
+/** The whole row is the switch, so TalkBack reads the title with it. */
 @Composable
 private fun SwitchItem(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     ListItem(
-        modifier = Modifier.clickable { onChange(!checked) },
-        headlineContent = { Text(title) },
+        modifier = Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange),
         supportingContent = if (subtitle != null) { { Text(subtitle) } } else null,
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
-    )
+        trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+    ) { Text(title) }
 }
 
 @Composable
@@ -243,9 +243,8 @@ private fun <T> ChoiceItem(title: String, value: String, options: List<T>, label
     Column {
         ListItem(
             modifier = Modifier.clickable { open = true },
-            headlineContent = { Text(title) },
             supportingContent = { Text(value) },
-        )
+        ) { Text(title) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { o -> DropdownMenuItem(text = { Text(label(o)) }, onClick = { open = false; onPick(o) }) }
         }

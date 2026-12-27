@@ -14,13 +14,13 @@ class LedgerTest {
         PublishResult(folder + "com.x.y.apk", archived, pruned, emptyList(), alreadyPresent = false, verifiedBy = "hash")
 
     @Test fun firstUploadChangesNothingElse() {
-        assertEquals(emptyList<LinkUpdate>(), Ledger.afterPublish(remote, folder, emptyList(), result()))
+        assertEquals(emptyList<LinkUpdate>(), Ledger.afterPublish(remote, folder, 11, emptyList(), result()))
     }
 
     @Test fun rotationMovesTheOldLinkIntoOlder() {
-        val existing = listOf(KeptLink(1, "/apks/com.x.y/com.x.y.apk", "https://h/apks/com.x.y/com.x.y.apk", current = true, pruned = false))
+        val existing = listOf(KeptLink(1, 10, "/apks/com.x.y/com.x.y.apk", "https://h/apks/com.x.y/com.x.y.apk", current = true, pruned = false))
         val archivedTo = folder + "older" + "com.x.y_1.0 b_10.apk"
-        val updates = Ledger.afterPublish(remote, folder, existing, result(listOf(Archived("com.x.y.apk", archivedTo))))
+        val updates = Ledger.afterPublish(remote, folder, 11, existing, result(listOf(Archived("com.x.y.apk", archivedTo))))
         assertEquals(1, updates.size)
         val u = updates.single()
         assertEquals(1L, u.id)
@@ -32,12 +32,12 @@ class LedgerTest {
 
     @Test fun pruningRemovesTheLinkButKeepsTheEntry() {
         val existing = listOf(
-            KeptLink(1, "/apks/com.x.y/com.x.y.apk", "https://h/apks/com.x.y/com.x.y.apk", current = true, pruned = false),
-            KeptLink(2, "/apks/com.x.y/older/com.x.y_0.9_9.apk", "https://h/apks/com.x.y/older/com.x.y_0.9_9.apk", current = false, pruned = false),
-            KeptLink(3, "/apks/com.x.y/older/com.x.y_0.8_8.apk", "https://h/apks/com.x.y/older/com.x.y_0.8_8.apk", current = false, pruned = false),
+            KeptLink(1, 10, "/apks/com.x.y/com.x.y.apk", "https://h/apks/com.x.y/com.x.y.apk", current = true, pruned = false),
+            KeptLink(2, 9, "/apks/com.x.y/older/com.x.y_0.9_9.apk", "https://h/apks/com.x.y/older/com.x.y_0.9_9.apk", current = false, pruned = false),
+            KeptLink(3, 8, "/apks/com.x.y/older/com.x.y_0.8_8.apk", "https://h/apks/com.x.y/older/com.x.y_0.8_8.apk", current = false, pruned = false),
         )
         val updates = Ledger.afterPublish(
-            remote, folder, existing,
+            remote, folder, 11, existing,
             result(
                 archived = listOf(Archived("com.x.y.apk", folder + "older" + "com.x.y_1.0_10.apk")),
                 pruned = listOf(folder + "older" + "com.x.y_0.8_8.apk"),
@@ -51,16 +51,43 @@ class LedgerTest {
     }
 
     @Test fun switchFromSingleToSplitArchivesWithOwnExtension() {
-        val existing = listOf(KeptLink(1, "/apks/com.x.y/com.x.y.apk", "https://h/apks/com.x.y/com.x.y.apk", current = true, pruned = false))
+        val existing = listOf(KeptLink(1, 10, "/apks/com.x.y/com.x.y.apk", "https://h/apks/com.x.y/com.x.y.apk", current = true, pruned = false))
         val res = PublishResult(folder + "com.x.y.apks", listOf(Archived("com.x.y.apk", folder + "older" + "com.x.y_1.0_10.apk")),
             emptyList(), emptyList(), alreadyPresent = false, verifiedBy = "size")
-        val u = Ledger.afterPublish(remote, folder, existing, res).single()
+        val u = Ledger.afterPublish(remote, folder, 11, existing, res).single()
         assertTrue(u.url.endsWith("/older/com.x.y_1.0_10.apk"))
     }
 
+    private val current = KeptLink(1, 10, "/apks/com.x.y/com.x.y.apk", "https://h/apks/com.x.y/com.x.y.apk", current = true, pruned = false)
+
+    @Test fun aSkippedUploadLeavesTheCurrentVersionCurrent() {
+        // It used to be marked as an older version, and the next update then archived it as "unknown".
+        val skipped = PublishResult(folder + "com.x.y.apk", emptyList(), emptyList(), emptyList(), alreadyPresent = true, verifiedBy = "hash")
+        assertEquals(emptyList<LinkUpdate>(), Ledger.afterPublish(remote, folder, 10, listOf(current), skipped))
+    }
+
+    @Test fun aLostArchiveLosesItsLink() {
+        // Nobody knows where the old file went. Its old link leads to the new version by now.
+        val u = Ledger.afterPublish(remote, folder, 11, listOf(current), result()).single()
+        assertTrue(u.pruned)
+        assertEquals("", u.url)
+    }
+
+    @Test fun filesThatAreGoneFromTheServerLoseTheirLink() {
+        val a = KeptLink(2, 9, "/apks/com.x.y/older/a_9.apk", "https://h/apks/com.x.y/older/a_9.apk", current = false, pruned = false)
+        val b = KeptLink(3, 8, "/apks/com.x.y/older/a_8.apk", "https://h/apks/com.x.y/older/a_8.apk", current = false, pruned = false)
+        val res = result().copy(kept = setOf("/apks/com.x.y/older/a_9.apk"))
+        assertEquals(listOf(3L), Ledger.afterPublish(remote, folder, 11, listOf(a, b), res).map { it.id })
+    }
+
+    @Test fun anAppFolderInsideThisOneIsLeftAlone() {
+        assertFalse(Ledger.inFolder(remote, folder, "https://h/apks/com.x.y/games/com.x.y.apk"))
+        assertFalse(Ledger.inFolder(remote, folder, "https://h/apks/com.x.y/games/older/com.x.y_1_1.apk"))
+    }
+
     @Test fun linksNeverCarryThePassword() {
-        val existing = listOf(KeptLink(1, "/apks/com.x.y/com.x.y.apk", "https://h/apks/com.x.y/com.x.y.apk", current = true, pruned = false))
-        val u = Ledger.afterPublish(remote, folder, existing, result(listOf(Archived("com.x.y.apk", folder + "older" + "a.apk")))).single()
+        val existing = listOf(KeptLink(1, 10, "/apks/com.x.y/com.x.y.apk", "https://h/apks/com.x.y/com.x.y.apk", current = true, pruned = false))
+        val u = Ledger.afterPublish(remote, folder, 11, existing, result(listOf(Archived("com.x.y.apk", folder + "older" + "a.apk")))).single()
         assertTrue(!u.url.contains("pw"))
     }
 
@@ -89,9 +116,9 @@ class LedgerTest {
         // App moved from server "old" to server "h". Only records in the rotated folder are passed in,
         // so the copy on the old server keeps its current mark and link.
         val all = listOf(
-            KeptLink(1, "/apks/com.x.y/com.x.y.apk", "https://old/apks/com.x.y/com.x.y.apk", current = true, pruned = false),
+            KeptLink(1, 10, "/apks/com.x.y/com.x.y.apk", "https://old/apks/com.x.y/com.x.y.apk", current = true, pruned = false),
         )
         val scoped = all.filter { Ledger.inFolder(remote, folder, it.url) }
-        assertEquals(emptyList<LinkUpdate>(), Ledger.afterPublish(remote, folder, scoped, result()))
+        assertEquals(emptyList<LinkUpdate>(), Ledger.afterPublish(remote, folder, 11, scoped, result()))
     }
 }

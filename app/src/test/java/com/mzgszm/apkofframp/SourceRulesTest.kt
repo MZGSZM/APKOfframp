@@ -56,7 +56,11 @@ class SourceRulesTest {
 
     @Test fun passwordOnlyTravelsInThePwHeader() {
         val client = sources.getValue("com/mzgszm/apkofframp/core/copyparty/CopypartyClient.kt")
-        assertTrue(client.contains("""header("PW", it)"""))
+        assertTrue(client.contains("""addUnsafeNonAscii("PW", it)"""))
+        // Plain header() quotes a password it does not like in the error message, which the app shows and stores.
+        assertTrue(!client.contains("""header("PW""""))
+        // OkHttp would take the PW header along to another host.
+        assertTrue(client.contains("followRedirects(false)") && client.contains("followSslRedirects(false)"))
         // The password is never put into a URL builder.
         val remote = sources.getValue("com/mzgszm/apkofframp/core/RemoteConfig.kt")
         assertTrue(remote.contains(""".password("")"""))

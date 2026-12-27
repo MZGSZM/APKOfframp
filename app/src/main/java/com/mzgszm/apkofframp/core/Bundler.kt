@@ -12,6 +12,9 @@ import java.util.zip.ZipOutputStream
  *
  * The output is deterministic for the same inputs and time, so a retried bundle hashes
  * the same and an interrupted up2k upload resumes instead of starting over.
+ *
+ * Each file is read twice, for its checksum and its content. ZipOutputStream refuses the entry
+ * if the two reads differ, so a file that changes underneath cannot end up in a bundle.
  */
 object Bundler {
     /** Base APK first, then splits by name. */
@@ -34,7 +37,7 @@ object Bundler {
                     time = entryTimeMillis
                 }
                 zos.putNextEntry(entry)
-                f.inputStream().use { it.copyTo(zos, 64 * 1024) }
+                f.inputStream().use { input -> input.readStoppable { buf, n -> zos.write(buf, 0, n) } }
                 zos.closeEntry()
             }
         }
@@ -44,14 +47,7 @@ object Bundler {
 
     private fun crcOf(f: File): Long {
         val crc = CRC32()
-        val buf = ByteArray(64 * 1024)
-        f.inputStream().use { input ->
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                crc.update(buf, 0, n)
-            }
-        }
+        f.inputStream().use { input -> input.readStoppable { buf, n -> crc.update(buf, 0, n) } }
         return crc.value
     }
 }

@@ -9,8 +9,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,7 +37,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -44,11 +47,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -104,16 +108,19 @@ fun DetailScreen(pkg: String, onBack: () -> Unit) {
         snackbarHost = { SnackbarHost(snack) },
     ) { inner ->
         val a = app ?: return@Scaffold
-        val target by produceState<AppTarget?>(null, a, destinations, settings.defaultKeep) {
-            value = runCatching { g.repo.target(a) }.getOrNull()
+        // Not keyed on the whole row, and off the UI thread: this decrypts the password, and the row changes
+        // twice a second during an upload.
+        val target by produceState<AppTarget?>(null, a.destinationId, a.pathOverride, a.keepVersions, destinations, settings.defaultKeep) {
+            value = withContext(Dispatchers.IO) { runCatching { g.repo.target(a) }.getOrNull() }
         }
         val installed by produceState<InstalledSnapshot?>(null, a.status) {
             value = withContext(Dispatchers.IO) { g.installed.snapshot(pkg) }
         }
 
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(
+        val direction = LocalLayoutDirection.current
+        LazyColumn(Modifier.fillMaxSize().consumeWindowInsets(inner).imePadding(), contentPadding = PaddingValues(
             top = inner.calculateTopPadding() + 8.dp, bottom = inner.calculateBottomPadding() + 24.dp,
-            start = 16.dp, end = 16.dp,
+            start = inner.calculateStartPadding(direction) + 16.dp, end = inner.calculateEndPadding(direction) + 16.dp,
         ), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -124,7 +131,7 @@ fun DetailScreen(pkg: String, onBack: () -> Unit) {
                         Text("Installed: ${installed?.let { versionText(it.versionName, it.versionCode) + if (it.isSplit) ", splits" else "" } ?: "not installed"}",
                             style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.size(4.dp))
-                        StatusChip(a.status, a.progress)
+                        StatusChip(a)
                     }
                 }
                 a.lastError?.let {
@@ -141,7 +148,7 @@ fun DetailScreen(pkg: String, onBack: () -> Unit) {
             }
             item {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { act { g.repo.uploadNow(pkg); "Upload queued" } }) {
+                    FilledTonalButton(onClick = { act { g.repo.uploadNow(pkg) } }) {
                         Icon(painterResource(R.drawable.ic_upload), null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Upload now")
@@ -155,7 +162,7 @@ fun DetailScreen(pkg: String, onBack: () -> Unit) {
                         Button(onClick = { act { g.repo.retestAndResume(pkg) ?: "Permissions OK, resumed" } }) { Text("Re-test and resume") }
                     }
                     if (a.status == AppStatus.FAILED) {
-                        OutlinedButton(onClick = { act { g.repo.retry(pkg); "Retrying" } }) { Text("Retry") }
+                        OutlinedButton(onClick = { act { g.repo.retry(pkg) ?: "Upload queued" } }) { Text("Retry") }
                     }
                 }
             }
@@ -174,12 +181,11 @@ fun DetailScreen(pkg: String, onBack: () -> Unit) {
             }
             items(history, key = { "h${it.id}" }) { h ->
                 ListItem(
-                    headlineContent = { Text("${versionText(h.versionName, h.versionCode)}  ·  ${outcomeLabel(h.outcome)}") },
                     supportingContent = {
                         Text(formatTime(h.startTime) + (if (h.size > 0) "  ·  ${formatSize(h.size)}" else "") +
                             (h.error?.let { "\n$it" } ?: ""))
                     },
-                )
+                ) { Text("${versionText(h.versionName, h.versionCode)}  ·  ${outcomeLabel(h.outcome)}") }
             }
         }
     }
@@ -211,7 +217,7 @@ fun outcomeLabel(o: Outcome) = when (o) {
 private fun VersionRow(v: VersionEntity, destinationName: String?) {
     val ctx = LocalContext.current
     val pruned = v.state == VersionState.PRUNED
-    Card(Modifier.fillMaxWidth().alpha(if (pruned) 0.5f else 1f)) {
+    Card(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -221,6 +227,8 @@ private fun VersionRow(v: VersionEntity, destinationName: String?) {
                         VersionState.PRUNED -> "  ·  pruned"
                     },
                     style = MaterialTheme.typography.titleSmall,
+                    // Fading the whole card made it too faint to read.
+                    color = if (pruned) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 )
                 Text("${formatSize(v.size)}  ·  ${formatTime(v.uploadTime)}" + (destinationName?.let { "  ·  $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
@@ -247,12 +255,12 @@ private fun AppSettingsCard(
 ) {
     // Keyed on the saved values only. Keying on the whole row reset every field each time the upload
     // progress or status changed, so a destination picked during an upload snapped back to Default
-    // before Save, and Save then stored Default.
-    var destId by remember(app.packageName, app.destinationId) { mutableStateOf(app.destinationId) }
-    var folder by remember(app.packageName, app.pathOverride) { mutableStateOf(app.pathOverride.orEmpty()) }
-    var useDefaultKeep by remember(app.packageName, app.keepVersions) { mutableStateOf(app.keepVersions == null) }
-    var keepAll by remember(app.packageName, app.keepVersions) { mutableStateOf(app.keepVersions == Naming.KEEP_ALL) }
-    var keepText by remember(app.packageName, app.keepVersions, defaultKeep) {
+    // before Save, and Save then stored Default. Saveable, so scrolling the card away or rotating keeps the edits.
+    var destId by rememberSaveable(app.packageName, app.destinationId) { mutableStateOf(app.destinationId) }
+    var folder by rememberSaveable(app.packageName, app.pathOverride) { mutableStateOf(app.pathOverride.orEmpty()) }
+    var useDefaultKeep by rememberSaveable(app.packageName, app.keepVersions) { mutableStateOf(app.keepVersions == null) }
+    var keepAll by rememberSaveable(app.packageName, app.keepVersions) { mutableStateOf(app.keepVersions == Naming.KEEP_ALL) }
+    var keepText by rememberSaveable(app.packageName, app.keepVersions, defaultKeep) {
         mutableStateOf((app.keepVersions?.takeIf { it >= 0 } ?: defaultKeep).toString())
     }
     var menu by remember { mutableStateOf(false) }
@@ -273,14 +281,13 @@ private fun AppSettingsCard(
             Box {
                 ListItem(
                     modifier = Modifier.fillMaxWidth().clickable { menu = true },
-                    headlineContent = { Text("Destination") },
                     supportingContent = {
                         Text(
                             (selected?.name ?: "Default${defaultName?.let { " ($it)" } ?: " (none set)"}") +
                                 if (destId != app.destinationId) "\nNot saved yet. After Save, uploads go here, and an app already uploaded elsewhere is sent here too." else "",
                         )
                     },
-                )
+                ) { Text("Destination") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Default") }, onClick = { destId = null; menu = false })
                     destinations.forEach { d ->
@@ -297,15 +304,9 @@ private fun AppSettingsCard(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Use default versions kept ($defaultKeep)", Modifier.weight(1f))
-                Switch(checked = useDefaultKeep, onCheckedChange = { useDefaultKeep = it })
-            }
+            SwitchRow("Use default versions kept ($defaultKeep)", useDefaultKeep) { useDefaultKeep = it }
             if (!useDefaultKeep) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Keep all versions", Modifier.weight(1f))
-                    Switch(checked = keepAll, onCheckedChange = { keepAll = it })
-                }
+                SwitchRow("Keep all versions", keepAll) { keepAll = it }
                 if (!keepAll) {
                     OutlinedTextField(
                         value = keepText, onValueChange = { keepText = it.filter(Char::isDigit).take(4) },

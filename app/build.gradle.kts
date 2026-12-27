@@ -74,6 +74,8 @@ android {
     testOptions {
         // Unit tests inherit the environment, so COPYPARTY_PYTHON and REQUIRE_COPYPARTY reach the copyparty tests.
         unitTests.isReturnDefaultValues = true
+        // Puts the reason of a failed test in the CI log, not only in the report.
+        unitTests.all { it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
     }
 
     lint {

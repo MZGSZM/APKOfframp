@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs ./gradlew with the given arguments, and tries again if a download from a package
 # repository failed. Maven Central rate-limits GitHub's shared runners (HTTP 429), so a good
-# build can fail through no fault of its own.
+# build can fail through no fault of its own. Now and then it also says "not found" for a file it
+# has. Gradle remembers that answer, so the next try has to ask again (--refresh-dependencies).
 #
 # Anything else, such as a compile error or a failed test, fails straight away.
 #
@@ -24,13 +25,19 @@ fi
 log=$(mktemp "${TMPDIR:-/tmp}/gradle_retry.XXXXXX")
 trap 'rm -f -- "$log"' EXIT
 
+refused="Could not (GET|HEAD) 'https?://|Received status code (429|5[0-9][0-9]) from server"
+not_found='could not resolve plugin artifact|Could not find [^ :]+:[^ :]+:[^ :]+\.$'
+
 n=1
+refresh=()
 while :; do
 	status=0
-	./gradlew "$@" 2>&1 | tee -- "$log" || status=$?
+	./gradlew "$@" ${refresh[@]+"${refresh[@]}"} 2>&1 | tee -- "$log" || status=$?
 	[ "$status" -ne 0 ] || exit 0
 
-	if ! LC_ALL=C grep -Eq "Could not (GET|HEAD) 'https?://|Received status code (429|5[0-9][0-9]) from server" "$log"; then
+	if LC_ALL=C grep -Eq "$not_found" "$log"; then
+		refresh=(--refresh-dependencies)
+	elif ! LC_ALL=C grep -Eq "$refused" "$log"; then
 		exit "$status"
 	fi
 	if [ "$n" -ge "$tries" ]; then

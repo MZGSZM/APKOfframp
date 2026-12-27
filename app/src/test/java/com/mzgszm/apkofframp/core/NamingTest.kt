@@ -36,10 +36,9 @@ class NamingTest {
         }
     }
 
-    @Test fun uploadJobNameIsUniquePerPackageAndVersion() {
-        assertEquals(Naming.uploadWorkName("com.a.b", 5), Naming.uploadWorkName("com.a.b", 5))
-        assertNotEquals(Naming.uploadWorkName("com.a.b", 5), Naming.uploadWorkName("com.a.b", 6))
-        assertNotEquals(Naming.uploadWorkName("com.a.b", 5), Naming.uploadWorkName("com.a.c", 5))
+    @Test fun oneUploadJobNamePerPackage() {
+        assertEquals(Naming.uploadWorkName("com.a.b"), Naming.uploadWorkName("com.a.b"))
+        assertNotEquals(Naming.uploadWorkName("com.a.b"), Naming.uploadWorkName("com.a.c"))
     }
 
     @Test fun stableAndStagingNames() {
@@ -50,6 +49,17 @@ class NamingTest {
         assertTrue(Naming.isStagingFor(".incoming-7-com.example.app.apks.part", "com.example.app"))
         assertFalse(Naming.isStagingFor(".incoming-7-com.example.app2.apk.part", "com.example.app"))
         assertFalse(Naming.isStagingFor("com.example.app.apk", "com.example.app"))
+    }
+
+    @Test fun stagingNamesTheServerChangedAreStillOurs() {
+        val pkg = "com.example.app"
+        assertTrue(Naming.isStagingFor(".incoming-7-com.example.app.apk.part.PARTIAL", pkg))
+        assertTrue(Naming.isStagingFor(".incoming-7-com.example.app.apk.part-1766786400.123456-10.0.0.9.part", pkg))
+        assertTrue(Naming.isStagingFor(".incoming-7-com.example.app.apk.part-1766786400.123456-10.0.0.9.part.PARTIAL", pkg))
+        assertTrue(Naming.isStagingFor("..incoming-7-com.example.app.apk.part.PARTIAL", pkg))
+        assertFalse(Naming.isStagingFor(".incoming-7-com.example.app2.apk.part.PARTIAL", pkg))
+        // The dots in the package name are dots, not "any character".
+        assertFalse(Naming.isStagingFor(".incoming-7-comXexampleXapp.apk.part", pkg))
     }
 
     @Test fun archiveNames() {
@@ -68,6 +78,13 @@ class NamingTest {
         assertNull(Naming.versionCodeFromArchive("com.x.y", "com.x.yz_1.0_5.apk"))
         assertNull(Naming.versionCodeFromArchive("com.x.y", "com.x.y_1.0_5.txt"))
         assertNull(Naming.versionCodeFromArchive("com.x.y", "notes.apk"))
+    }
+
+    @Test fun anArchiveOfAPackageWithALongerNameIsNotOurs() {
+        val name = "com.x.app_pro_1.0_5.apk"
+        assertEquals(5L, Naming.versionCodeFromArchive("com.x.app", name))
+        assertNull(Naming.versionCodeFromArchive("com.x.app", name, neighbors = listOf("com.x.app", "com.x.app_pro")))
+        assertEquals(5L, Naming.versionCodeFromArchive("com.x.app_pro", name, neighbors = listOf("com.x.app", "com.x.app_pro")))
     }
 
     @Test fun pathEncoding() {

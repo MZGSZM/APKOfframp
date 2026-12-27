@@ -3,9 +3,9 @@ package com.mzgszm.apkofframp.system
 import android.content.Context
 import com.mzgszm.apkofframp.core.Bundler
 import com.mzgszm.apkofframp.core.Naming
+import com.mzgszm.apkofframp.core.readStoppable
 import java.io.File
 import java.io.IOException
-import java.security.DigestInputStream
 import java.security.MessageDigest
 
 class UnreadableApkException(message: String) : IOException(message)
@@ -23,20 +23,27 @@ data class Extracted(
 )
 
 /**
- * Copies the installed base APK and splits into private cache with plain file reads,
- * verifies the copy, and bundles splits into one unmodified .apks.
+ * Makes the one file to upload in private cache with plain file reads: a copy of a single APK, or an
+ * unmodified .apks bundle written straight from the installed splits. Either needs free space for one copy.
+ * Nothing here runs in parallel for the same app; see UploadWorker.
  */
 class Extractor(private val context: Context, private val apps: InstalledApps) {
 
-    fun workDir(pkg: String, versionCode: Long) = File(context.cacheDir, "work/$pkg/$versionCode")
+    private fun packageDir(pkg: String) = File(context.cacheDir, "work/$pkg")
+
+    fun workDir(pkg: String, versionCode: Long) = File(packageDir(pkg), versionCode.toString())
 
     fun cleanup(pkg: String, versionCode: Long) {
         workDir(pkg, versionCode).deleteRecursively()
     }
 
+    fun cleanupAll(pkg: String) {
+        packageDir(pkg).deleteRecursively()
+    }
+
     /** Removes work directories for other versions of this package. */
-    fun cleanupOthers(pkg: String, keepVersionCode: Long) {
-        File(context.cacheDir, "work/$pkg").listFiles()?.forEach { dir ->
+    private fun cleanupOthers(pkg: String, keepVersionCode: Long) {
+        packageDir(pkg).listFiles()?.forEach { dir ->
             if (dir.name != keepVersionCode.toString()) dir.deleteRecursively()
         }
     }
@@ -47,67 +54,64 @@ class Extractor(private val context: Context, private val apps: InstalledApps) {
             if (!src.canRead()) throw UnreadableApkException("Cannot read ${src.name}: permission denied")
         }
         val total = sources.sumOf { it.length() }
-        val dir = workDir(snap.packageName, snap.versionCode).apply { mkdirs() }
-        val already = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        val free = dir.usableSpace
-        if (free + already < total * 2) throw NotEnoughSpaceException(total * 2, free + already)
-
-        // Copy each file, keeping its name. A copy from an earlier attempt of the same version is reused.
-        val copies = sources.map { src ->
-            val dst = File(dir, src.name)
-            if (!(dst.exists() && dst.length() == src.length())) copyFile(src, dst)
-            dst
-        }
-
-        val base = copies.first()
-        val info = apps.archiveInfo(base.path) ?: throw IOException("The copied base APK could not be parsed")
-        if (info.first != snap.packageName || info.second != snap.versionCode) {
+        val ext = Naming.extension(snap.isSplit)
+        cleanupOthers(snap.packageName, snap.versionCode)
+        val dir = workDir(snap.packageName, snap.versionCode)
+        val upload = File(dir, Naming.stableName(snap.packageName, ext))
+        val done = File(dir, "done")
+        // A finished file from an earlier attempt is reused only if nothing about the install changed. Play can add
+        // a split, such as another language, without a new version code.
+        val stamp = "${snap.lastUpdateTime} ${sources.joinToString(" ") { "${it.name}:${it.length()}" }}"
+        if (!(upload.exists() && done.exists() && done.readText() == stamp)) {
             dir.deleteRecursively()
-            throw IOException("The copied base APK does not match the installed app")
+            dir.mkdirs()
+            val free = dir.usableSpace
+            val needed = total + SPARE_BYTES
+            if (free < needed) throw NotEnoughSpaceException(needed, free)
+            try {
+                if (snap.isSplit) Bundler.bundle(sources, upload, snap.lastUpdateTime) else copyFile(sources.first(), upload)
+            } catch (e: SecurityException) {
+                throw UnreadableApkException("Cannot read the install files: ${e.message}")
+            }
+            // A single APK is checked as copied. For splits the installed base stands in: the bundle holds the same
+            // bytes, which the ZIP checksums confirm.
+            val info = apps.archiveInfo(if (snap.isSplit) snap.sourceDir else upload.path)
+            if (info == null || info.first != snap.packageName || info.second != snap.versionCode) {
+                dir.deleteRecursively()
+                throw if (changed(snap)) VersionChangedException() else IOException("The copied APK does not match the installed app")
+            }
         }
 
         // If the install changed while copying, the copy is a mix of versions. Start over.
-        val now = apps.snapshot(snap.packageName)
-        if (now == null || now.versionCode != snap.versionCode || now.lastUpdateTime != snap.lastUpdateTime) {
+        if (changed(snap)) {
             dir.deleteRecursively()
             throw VersionChangedException()
         }
+        val sha = sha256(upload)
+        done.writeText(stamp)
+        return Extracted(dir, upload, ext, sha, apps.signingDigest(snap.packageName))
+    }
 
-        val ext = Naming.extension(snap.isSplit)
-        val upload = if (!snap.isSplit) {
-            base
-        } else {
-            val bundle = File(dir, Naming.stableName(snap.packageName, ext))
-            val marker = File(dir, ".bundle-done")
-            if (!(bundle.exists() && marker.exists())) {
-                marker.delete()
-                Bundler.bundle(copies, bundle, snap.lastUpdateTime)
-                marker.writeText("ok")
-            }
-            bundle
-        }
-
-        return Extracted(dir, upload, ext, sha256(upload), apps.signingDigest(snap.packageName))
+    private fun changed(snap: InstalledSnapshot): Boolean {
+        val now = apps.snapshot(snap.packageName)
+        return now == null || now.versionCode != snap.versionCode || now.lastUpdateTime != snap.lastUpdateTime
     }
 
     private fun copyFile(src: File, dst: File) {
-        val tmp = File(dst.parentFile, dst.name + ".tmp")
-        try {
-            src.inputStream().use { input -> tmp.outputStream().use { input.copyTo(it, 256 * 1024) } }
-        } catch (e: SecurityException) {
-            throw UnreadableApkException("Cannot read ${src.name}: ${e.message}")
+        src.inputStream().use { input ->
+            dst.outputStream().use { out -> input.readStoppable { buf, n -> out.write(buf, 0, n) } }
         }
-        if (tmp.length() != src.length()) throw IOException("Short copy of ${src.name}")
-        if (dst.exists()) dst.delete()
-        if (!tmp.renameTo(dst)) throw IOException("Could not move the copy of ${src.name} into place")
+        if (dst.length() != src.length()) throw IOException("Short copy of ${src.name}")
     }
 
     private fun sha256(f: File): String {
         val md = MessageDigest.getInstance("SHA-256")
-        DigestInputStream(f.inputStream(), md).use { input ->
-            val buf = ByteArray(256 * 1024)
-            while (input.read(buf) >= 0) Unit
-        }
+        f.inputStream().use { input -> input.readStoppable { buf, n -> md.update(buf, 0, n) } }
         return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private companion object {
+        /** ZIP headers, and enough left over that the phone does not run completely full. */
+        const val SPARE_BYTES = 32L * 1024 * 1024
     }
 }

@@ -1,5 +1,6 @@
 package com.mzgszm.apkofframp.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -29,8 +30,12 @@ data class AppEntity(
     val lastCertDigest: String? = null,
     val status: AppStatus = AppStatus.WAITING,
     val lastError: String? = null,
-    /** Set when this version failed in a way retrying cannot fix (unreadable files). */
+    /** The version that failed or was cancelled. It is left alone until [retryAt] or until the user asks. */
     val failedVersionCode: Long? = null,
+    /** When [failedVersionCode] may be tried again on its own. Null means only the user can restart it. */
+    val retryAt: Long? = null,
+    /** Send the installed version even though its code was uploaded before: Upload now, or a changed destination. */
+    @ColumnInfo(defaultValue = "0") val resend: Boolean = false,
     /** Upload the installed version on the next sweep instead of taking it as the baseline. */
     val uploadOnAppear: Boolean = true,
     /** 0 to 100 while uploading, -1 otherwise. */
@@ -49,12 +54,13 @@ data class DestinationEntity(
     /** Keystore-encrypted, never logged, never in a link. */
     val passwordEnc: String? = null,
     val maxRequestMiB: Int = 32,
-    val allowHttp: Boolean = false,
     val isDefault: Boolean = false,
     /** Null until Test connection has run. */
     val hashVerify: Boolean? = null,
-    /** Set when the server rejected the password. Cleared when the destination is edited. */
+    /** Set when the server refused the login. Cleared when the destination is edited or a later try works. */
     val authFailed: Boolean = false,
+    /** When to try the login again after a refusal. */
+    val authRetryAt: Long? = null,
     val lastTestSummary: String? = null,
 )
 

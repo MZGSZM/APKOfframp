@@ -5,16 +5,18 @@ import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.mzgszm.apkofframp.core.Naming
 import com.mzgszm.apkofframp.data.Settings
 import com.mzgszm.apkofframp.system.Extractor
 import com.mzgszm.apkofframp.system.InstalledApps
 import com.mzgszm.apkofframp.work.Work
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -47,7 +49,10 @@ class DetectAndExtractTest {
     @Test fun installUpdateDetectExtract() {
         val v1 = "/data/local/tmp/offramp-testapp-v1.apk"
         val v2 = "/data/local/tmp/offramp-testapp-v2.apk"
-        assumeTrue("test APKs not pushed", shell("ls $v1 $v2").contains("v2.apk"))
+        // The emulator workflow sets requireTestApks, so a missing file fails there instead of skipping quietly.
+        val pushed = shell("ls $v1 $v2").contains("v2.apk")
+        if (InstrumentationRegistry.getArguments().getString("requireTestApks") == "1") assertTrue("test APKs not pushed", pushed)
+        assumeTrue("test APKs not pushed", pushed)
 
         shell("pm uninstall $testPkg")
         assertTrue(shell("pm install -r $v1").contains("Success"))
@@ -75,33 +80,58 @@ class DetectAndExtractTest {
     }
 
     @Test fun extractOwnInstallAndVerify() {
-        // Always available: the app under test itself. Split when installed from an app bundle, single otherwise.
-        val snap = apps.snapshot(ctx.packageName)!!
+        // Always available: the app under test itself.
+        val snap = apps.snapshot(ctx.packageName)!!.copy(splitSourceDirs = emptyList())
         val ex = extractor.extract(snap)
-        assertEquals(ctx.packageName to snap.versionCode, apps.archiveInfo(File(ex.dir, File(snap.sourceDir).name).path))
-        if (snap.isSplit) {
-            ZipFile(ex.upload).use { z ->
-                val names = z.entries().toList().map { it.name }
-                assertEquals(File(snap.sourceDir).name, names.first())
-                assertEquals(1 + snap.splitSourceDirs.size, names.size)
-            }
-        }
+        assertEquals("apk", ex.ext)
+        assertEquals(ctx.packageName to snap.versionCode, apps.archiveInfo(ex.upload.path))
         extractor.cleanup(ctx.packageName, snap.versionCode)
     }
 
-    @Test fun sweepAndInstantModeCannotQueueTheSameVersionTwice() {
+    @Test fun splitsAreBundledFromTheInstallAndTakeNoOtherSpace() {
+        // The real base APK plus a stand-in split, since a build from Gradle has none.
+        val split = File(ctx.cacheDir, "split_config.en.apk").apply { writeBytes(ByteArray(12_345) { it.toByte() }) }
+        val snap = apps.snapshot(ctx.packageName)!!.copy(splitSourceDirs = listOf(split.path))
+        val ex = extractor.extract(snap)
+        assertEquals("apks", ex.ext)
+        ZipFile(ex.upload).use { z ->
+            assertEquals(listOf("base.apk", split.name), z.entries().toList().map { it.name })
+            for (f in listOf(File(snap.sourceDir), split)) {
+                assertTrue(f.name, f.readBytes().contentEquals(z.getInputStream(z.getEntry(f.name)).readBytes()))
+            }
+        }
+        val extra = ex.dir.walkTopDown().filter { it.isFile && it != ex.upload }.sumOf { it.length() }
+        assertTrue("only the bundle takes space, not a copy of each file as well: $extra", extra < 1000)
+
+        // Reused while nothing changed, made again when a split did.
+        val made = ex.upload.lastModified()
+        assertEquals(made, extractor.extract(snap).upload.lastModified())
+        split.appendBytes(ByteArray(10))
+        val again = extractor.extract(snap)
+        assertEquals(split.length(), ZipFile(again.upload).use { it.getEntry(split.name).size })
+        extractor.cleanupAll(ctx.packageName)
+        split.delete()
+    }
+
+    @Test fun sweepAndInstantModeCannotQueueTheSameVersionTwice() = runBlocking {
         val pkg = "com.example.duplicate.test"
         val wm = WorkManager.getInstance(ctx)
         val s = Settings(wifiOnly = false, chargingOnly = false)
-        Work.enqueueUpload(ctx, pkg, 42, force = false, settings = s)
-        Work.enqueueUpload(ctx, pkg, 42, force = false, settings = s)
-        val infos = wm.getWorkInfosForUniqueWork(Naming.uploadWorkName(pkg, 42)).get()
-        assertEquals(1, infos.size)
-        Work.enqueueUpload(ctx, pkg, 43, force = false, settings = s)
-        assertEquals(1, wm.getWorkInfosForUniqueWork(Naming.uploadWorkName(pkg, 43)).get().size)
-        Work.cancelFor(ctx, pkg)
-        val states = wm.getWorkInfosByTag(Work.tagFor(pkg)).get().map { it.state }
-        assertTrue(states.all { it.isFinished || it == WorkInfo.State.CANCELLED })
+        fun open() = wm.getWorkInfosForUniqueWork(Naming.uploadWorkName(pkg)).get().single { !it.state.isFinished }.id
+
+        // Holding the lock keeps the jobs unfinished while the test looks at them.
+        ctx.graph.uploadLock(pkg).withLock {
+            Work.enqueueUpload(ctx, pkg, 42, force = false, settings = s)
+            val first = open()
+            Work.enqueueUpload(ctx, pkg, 42, force = false, settings = s)
+            assertEquals("the same job, not a new one", first, open())
+
+            Work.enqueueUpload(ctx, pkg, 43, force = false, settings = s)
+            assertNotEquals("a newer version takes over", first, open())
+
+            Work.cancelFor(ctx, pkg)
+            assertFalse(Work.isQueued(ctx, pkg))
+        }
     }
 
     private fun sha256(f: File) =

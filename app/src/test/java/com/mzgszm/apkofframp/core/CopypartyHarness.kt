@@ -17,11 +17,14 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * A throwaway copyparty on a free port, with four volumes:
+ * A throwaway copyparty on a free port, with these volumes:
  *   /apks     rwmd.  everything
  *   /nodot    rwmd   no dotfile listing
  *   /limited  rw     no move, no delete
  *   /keepall  rwm.   no delete
+ *   /noread   wmd.   no read
+ *   /noindex  rwmd.  like a server started without -e2d
+ *   /filekey  rwmd.  links carry a ?k= key
  * Account "zack", password "hunter". Indexing (-e2d) is on so search-mode verification works.
  *
  * Needs Python with copyparty installed (pip install copyparty). Set COPYPARTY_PYTHON to pick the
@@ -29,7 +32,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class CopypartyHarness(root: File) : AutoCloseable {
     val port = freePort()
-    val dirs = listOf("apks", "nodot", "limited", "keepall").associateWith { File(root, it).apply { mkdirs() } }
+    val dirs = listOf("apks", "nodot", "limited", "keepall", "noread", "noindex", "filekey").associateWith { File(root, it).apply { mkdirs() } }
     private val process: Process
 
     init {
@@ -51,6 +54,9 @@ class CopypartyHarness(root: File) : AutoCloseable {
             "-v", "${dirs["nodot"]}:nodot:rwmd,zack",
             "-v", "${dirs["limited"]}:limited:rw,zack",
             "-v", "${dirs["keepall"]}:keepall:rwm.,zack",
+            "-v", "${dirs["noread"]}:noread:wmd.,zack",
+            "-v", "${dirs["noindex"]}:noindex:rwmd.,zack:c,d2d",
+            "-v", "${dirs["filekey"]}:filekey:rwmd.,zack:c,fk=8",
             "-e2d", "-q",
         ).redirectErrorStream(true).redirectOutput(log).start()
         val deadline = System.currentTimeMillis() + 30_000
@@ -85,6 +91,10 @@ class CapProxy(private val upstream: String, var capBytes: Long = Long.MAX_VALUE
     val largestBody = AtomicLong()
     /** After this many chunk uploads succeed, further chunk uploads get a 503. -1 disables. */
     @Volatile var failChunksAfter = -1
+    /** This many chunk uploads get copyparty's reply for a chunk that is still locked. */
+    val busyChunks = AtomicInteger()
+    /** A request whose path and query contain this reaches the server, but the client gets a 502 instead of the reply. */
+    @Volatile var loseReplyTo: String? = null
 
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
@@ -106,6 +116,10 @@ class CapProxy(private val upstream: String, var capBytes: Long = Long.MAX_VALUE
                         respond(ex, 503, "proxy says no")
                         return@createContext
                     }
+                    if (busyChunks.getAndUpdate { maxOf(0, it - 1) } > 0) {
+                        respond(ex, 400, "<pre>that chunk is already being written to:")
+                        return@createContext
+                    }
                     chunkPosts.incrementAndGet()
                     if (ex.requestHeaders.containsKey("X-Up2k-Subc")) subchunkPosts.incrementAndGet()
                 }
@@ -115,6 +129,11 @@ class CapProxy(private val upstream: String, var capBytes: Long = Long.MAX_VALUE
                     if (body.isEmpty() && ex.requestMethod == "GET") HttpRequest.BodyPublishers.noBody()
                     else HttpRequest.BodyPublishers.ofByteArray(body))
                 val resp = client.send(b.build(), HttpResponse.BodyHandlers.ofByteArray())
+                if (loseReplyTo?.let { it in ex.requestURI.toString() } == true) {
+                    loseReplyTo = null
+                    respond(ex, 502, "the reply was lost")
+                    return@createContext
+                }
                 resp.headers().firstValue("content-type").ifPresent { ex.responseHeaders.add("Content-Type", it) }
                 val out = resp.body()
                 ex.sendResponseHeaders(resp.statusCode(), if (out.isEmpty()) -1 else out.size.toLong())
@@ -141,6 +160,8 @@ class CapProxy(private val upstream: String, var capBytes: Long = Long.MAX_VALUE
         subchunkPosts.set(0)
         largestBody.set(0)
         failChunksAfter = -1
+        busyChunks.set(0)
+        loseReplyTo = null
     }
 
     override fun close() {
