@@ -26,6 +26,7 @@ object Routes {
     const val HISTORY = "history"
     const val SETTINGS = "settings"
     const val ADD = "add"
+    const val IMPORT = "import"
     const val DETAIL = "detail/{pkg}"
     const val DEST = "destination/{id}"
     fun detail(pkg: String) = "detail/$pkg"
@@ -77,7 +78,7 @@ fun OfframpNav(openPkg: String?, onOpened: () -> Unit) {
                 HistoryScreen(inner, onOpen = { nav.navigate(Routes.detail(it)) })
             }
             composable(Routes.SETTINGS) {
-                SettingsScreen(inner, onEditDestination = { nav.navigate(Routes.destination(it)) })
+                SettingsScreen(inner, onEditDestination = { nav.navigate(Routes.destination(it)) }, onImport = { nav.navigate(Routes.IMPORT) })
             }
             composable(Routes.ADD) {
                 // dropUnlessResumed ignores a second tap while the screen is already leaving. It would close the next one too.
@@ -85,6 +86,9 @@ fun OfframpNav(openPkg: String?, onOpened: () -> Unit) {
                     nav.popBackStack()
                     nav.navigate(Routes.detail(pkg))
                 })
+            }
+            composable(Routes.IMPORT) {
+                ImportScreen(onBack = dropUnlessResumed { nav.popBackStack() })
             }
             composable(Routes.DETAIL, arguments = listOf(navArgument("pkg") { type = NavType.StringType })) { e ->
                 DetailScreen(e.arguments?.getString("pkg").orEmpty(), onBack = dropUnlessResumed { nav.popBackStack() })

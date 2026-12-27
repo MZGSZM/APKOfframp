@@ -148,6 +148,26 @@ Changing an app's destination or folder later sends the installed version to the
 
 The default destination's own Default switch is locked on. To move the default, turn it on for another destination. That alone sends nothing: apps set to Default go to the new one with their next update, or when you tap **Upload now**.
 
+## Move to another phone
+
+This also works as a backup of your settings.
+
+1. On the old phone, open Settings and tap **Export settings**.
+2. To take the passwords along, turn on **Include passwords**. ANYONE WITH THAT FILE CAN READ, CHANGE AND DELETE EVERYTHING IN YOUR APK FOLDERS, since the passwords in it are not encrypted. Without them, you enter each one again in step 6.
+3. Tap **Export** and pick where to save the file. With passwords, Offramp asks for your screen lock first.
+4. On the old phone, turn off the switch of each app or uninstall Offramp, since two phones would otherwise upload to the same folders.
+5. On the new phone, install Offramp, open Settings, tap **Import settings**, and pick the file.
+6. Check that the addresses are yours, since your apps get uploaded there. Enter any password it asks for and tap **Import**.
+7. Under Notifications and battery, allow both, since Android keeps those per phone.
+8. If the file has passwords in it, delete it.
+
+Now the new phone checks the same apps and uploads to the same places. It only uploads what is newer than the last upload in the file.
+
+* The file is plain JSON. It has the app settings, the destinations, and each app with its destination, folder, versions kept and last uploaded version. Upload history, links to old versions and test results stay out.
+* On a phone that already has some of it, the file wins. Destinations and apps that are only on the phone stay as they are.
+* A destination that already has a password on the phone only keeps it when the address is the same.
+* You can leave a password out and add it later in Settings. Until then nothing is sent to that destination.
+
 ## When an upload fails
 
 * **Network trouble:** Offramp keeps trying for a day, a little less often each time, and picks up where it stopped. Android gives background jobs about ten minutes at a time, so a big app goes up in several rounds.
@@ -158,7 +178,7 @@ The default destination's own Default switch is locked on. To move the default, 
 ## Good to know
 
 * **Upload now on a version already there.** If the server already has identical bytes at the stable path, nothing is uploaded or rotated, and history records it as Skipped. Without `-e2d`, the same size and modified time count as identical.
-* **A file Offramp has no record of.** On a new phone, or after clearing the app's data, the current file on the server is archived as `<package>_unknown_0`, and counts as the newest of the old versions when pruning.
+* **A file Offramp has no record of.** On a new phone, also after an import, or after clearing the app's data, the current file on the server is archived as `<package>_unknown_0`, and counts as the newest of the old versions when pruning.
 * **Repeated parts.** copyparty (1.20.29) damages a file when two of its chunks are identical and each is sent in pieces, and its own hash check does not notice. Offramp refuses that combination and tells you which Maximum request size avoids it. At the default of 32 MiB it only concerns files over 8 GiB.
 * **Split mismatch.** Splits copied from your phone fit your phone's CPU, screen density and language. On a very different target device an install can fail or miss resources.
 * **Extraction.** Offramp reads `sourceDir` and `splitSourceDirs` with plain file reads. If an app's files cannot be read that way, it is marked failed with a clear message and not retried.

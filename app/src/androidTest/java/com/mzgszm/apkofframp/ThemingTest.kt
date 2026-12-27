@@ -37,7 +37,7 @@ class ThemingTest {
                 when (screen) {
                     0 -> AppsScreen(PaddingValues(), onAdd = {}, onOpen = {})
                     1 -> HistoryScreen(PaddingValues(), onOpen = {})
-                    else -> SettingsScreen(PaddingValues(), onEditDestination = {})
+                    else -> SettingsScreen(PaddingValues(), onEditDestination = {}, onImport = {})
                 }
             }
         }

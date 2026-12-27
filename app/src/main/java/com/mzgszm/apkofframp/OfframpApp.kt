@@ -46,6 +46,7 @@ class Graph(context: Context) {
 
     val repo = Repo(this)
     val login = DestinationLogin(this)
+    val transfer = SettingsTransfer(this)
 
     private val uploadLocks = ConcurrentHashMap<String, Mutex>()
 

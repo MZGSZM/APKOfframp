@@ -2,6 +2,15 @@
 
 Format: [Better Changelogs](https://github.com/NullAngst/Better_Changelogs)
 
+## 2026.12.27 - v1.2.0-rc2 - Export and import settings - Release [here](https://github.com/MZGSZM/APKOfframp/releases/tag/v1.2.0-rc2)
+
+* Added Export settings. It saves the app settings, your destinations and your apps to a file, as a backup or to move to another phone. Apps keep their destination, folder, versions kept and last uploaded version, so the other phone does not upload everything again.
+* Added a switch to put the passwords in that file. It is off by default, shows a warning, and asks for your screen lock, since the passwords in the file are not encrypted.
+* Added Import settings. It shows every server address and app in the file before anything changes, and asks for passwords that are missing. A file that is damaged or has a wrong value in it is refused as a whole.
+* Added "Password missing" for a destination that was imported without its password. Nothing is sent to it until you add one, so refused logins do not pile up on your server.
+
+Why: Setting up another phone, or the same one after a reset, meant entering every destination and app again by hand.
+
 ## 2026.12.27 - v1.2.0-rc1 - Safer uploads, password fixes - Release [here](https://github.com/MZGSZM/APKOfframp/releases/tag/v1.2.0-rc1)
 
 * BREAKING: Releases no longer come with a `.sha256` file. GitHub shows the SHA-256 next to each file on the release page, so compare your download with that.

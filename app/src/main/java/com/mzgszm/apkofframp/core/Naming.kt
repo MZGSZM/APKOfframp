@@ -11,6 +11,13 @@ object Naming {
 
     fun isValidPackage(id: String): Boolean = id.length <= 255 && PACKAGE_RE.matches(id)
 
+    /** An app's own folder as typed, without slashes around it. Null means there is none, so the package name is used. */
+    fun cleanFolder(typed: String?): String? {
+        val folder = typed?.trim()?.trim('/')?.ifEmpty { null } ?: return null
+        require(folder.split('/').none { it.trim() == "." || it.trim() == ".." }) { "Folder cannot contain . or .." }
+        return folder
+    }
+
     /** Only a version code higher than the last uploaded one counts. Equal or lower never uploads. */
     fun shouldUpload(installedCode: Long, lastUploadedCode: Long?): Boolean =
         lastUploadedCode == null || installedCode > lastUploadedCode
