@@ -7,14 +7,14 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [AppEntity::class, DestinationEntity::class, VersionEntity::class, UploadEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class OfframpDb : RoomDatabase() {
     abstract fun dao(): OfframpDao
 
     companion object {
-        fun open(context: Context): OfframpDb =
-            Room.databaseBuilder(context, OfframpDb::class.java, "offramp.db").build()
+        fun open(context: Context, name: String = "offramp.db"): OfframpDb =
+            Room.databaseBuilder(context, OfframpDb::class.java, name).addMigrations(MIGRATION_1_2).build()
     }
 }

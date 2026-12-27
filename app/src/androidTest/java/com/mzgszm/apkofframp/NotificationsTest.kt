@@ -54,7 +54,7 @@ class NotificationsTest {
     }
 
     @Test fun uploadPostsToTheRightChannels() {
-        notifier.progress("com.x.y", "Foo", "1.2.3", 10, 100, null)
+        notifier.progress("com.x.y", "Foo", "1.2.3", 10, 100)
         assertTrue(Channels.PROGRESS in channelsPosted())
 
         notifier.cancelProgress("com.x.y")

@@ -29,19 +29,43 @@ abstract class OfframpDao {
     abstract suspend fun upsertApp(app: AppEntity)
 
     @Query("DELETE FROM apps WHERE packageName = :pkg")
-    abstract suspend fun deleteApp(pkg: String)
+    abstract suspend fun deleteAppRow(pkg: String)
+
+    @Query("DELETE FROM versions WHERE packageName = :pkg")
+    abstract suspend fun deleteVersionsOf(pkg: String)
+
+    @Query("DELETE FROM uploads WHERE packageName = :pkg")
+    abstract suspend fun deleteHistoryOf(pkg: String)
+
+    /** Forgets an app with its kept-version list and history. Nothing on the server changes. */
+    @Transaction
+    open suspend fun removeApp(pkg: String) {
+        deleteAppRow(pkg)
+        deleteVersionsOf(pkg)
+        deleteHistoryOf(pkg)
+    }
 
     @Query("UPDATE apps SET status = :status, lastError = :error, progress = -1 WHERE packageName = :pkg")
     abstract suspend fun setStatus(pkg: String, status: AppStatus, error: String?)
 
+    /** Marks an app as queued and keeps its last error, so the reason for a retry stays readable. */
+    @Query("UPDATE apps SET status = 'PENDING', progress = -1 WHERE packageName = :pkg AND status NOT IN ('PENDING', 'UPLOADING')")
+    abstract suspend fun setPending(pkg: String)
+
+    /** For an upload that stopped without finishing. Leaves any status set since then alone. */
+    @Query("UPDATE apps SET status = 'PENDING', progress = -1 WHERE packageName = :pkg AND status = 'UPLOADING'")
+    abstract suspend fun setInterrupted(pkg: String)
+
+    /** Blocking, for the progress callback on the upload thread. */
     @Query("UPDATE apps SET progress = :progress WHERE packageName = :pkg")
-    abstract suspend fun setProgress(pkg: String, progress: Int)
+    abstract fun setProgressBlocking(pkg: String, progress: Int)
 
     @Query("UPDATE apps SET enabled = :enabled WHERE packageName = :pkg")
     abstract suspend fun setEnabled(pkg: String, enabled: Boolean)
 
-    @Query("UPDATE apps SET failedVersionCode = :code, status = 'FAILED', lastError = :error, progress = -1 WHERE packageName = :pkg")
-    abstract suspend fun setPermanentFailure(pkg: String, code: Long, error: String)
+    /** [code] null fails the app without holding back that version, for a cause that is tracked elsewhere. */
+    @Query("UPDATE apps SET failedVersionCode = :code, retryAt = :retryAt, status = 'FAILED', lastError = :error, progress = -1 WHERE packageName = :pkg")
+    abstract suspend fun setFailed(pkg: String, code: Long?, retryAt: Long?, error: String)
 
     // The writes below touch only their own columns. A whole-row upsert built from an earlier read
     // can undo a change made in between, such as a destination picked while an upload was queued.
@@ -52,12 +76,16 @@ abstract class OfframpDao {
     @Query("UPDATE apps SET lastVersionCode = :code, lastVersionName = :name, status = 'UP_TO_DATE', lastError = NULL, progress = -1 WHERE packageName = :pkg")
     abstract suspend fun setBaseline(pkg: String, code: Long, name: String?)
 
-    /** Clears a failure and marks the app pending, for Upload now and for a move to a new destination. */
-    @Query("UPDATE apps SET failedVersionCode = NULL, status = 'PENDING', lastError = NULL, progress = -1 WHERE packageName = :pkg")
-    abstract suspend fun markQueued(pkg: String)
+    /** Asks for the installed version to be sent again, for Upload now and for a move to a new destination. */
+    @Query("UPDATE apps SET resend = 1, failedVersionCode = NULL, retryAt = NULL WHERE packageName = :pkg")
+    abstract suspend fun requestResend(pkg: String)
 
-    @Query("UPDATE apps SET failedVersionCode = NULL, lastError = NULL WHERE packageName = :pkg")
+    @Query("UPDATE apps SET failedVersionCode = NULL, retryAt = NULL WHERE packageName = :pkg")
     abstract suspend fun clearFailure(pkg: String)
+
+    /** The user stopped a resend. The version was uploaded before, so there is nothing left to do. */
+    @Query("UPDATE apps SET resend = 0, status = 'UP_TO_DATE', lastError = NULL, progress = -1 WHERE packageName = :pkg")
+    abstract suspend fun dropResend(pkg: String)
 
     /** Forgets how far an earlier upload got, since that progress belongs to the old destination. */
     @Query("UPDATE apps SET stage = 'NONE', stageVersionCode = NULL WHERE packageName = :pkg")
@@ -70,8 +98,8 @@ abstract class OfframpDao {
     @Query("SELECT * FROM apps WHERE packageName = :pkg")
     abstract fun appBlocking(pkg: String): AppEntity?
 
-    @Query("SELECT * FROM apps WHERE status = 'PAUSED' AND (destinationId = :destId OR (:isDefault AND destinationId IS NULL))")
-    abstract suspend fun pausedFor(destId: Long, isDefault: Boolean): List<AppEntity>
+    @Query("SELECT * FROM apps WHERE destinationId = :destId OR (:isDefault AND destinationId IS NULL)")
+    abstract suspend fun appsFor(destId: Long, isDefault: Boolean): List<AppEntity>
 
     // Destinations
 
@@ -99,8 +127,11 @@ abstract class OfframpDao {
     @Query("UPDATE destinations SET isDefault = 0")
     abstract suspend fun clearDefault()
 
-    @Query("UPDATE destinations SET authFailed = :failed WHERE id = :id")
-    abstract suspend fun setAuthFailed(id: Long, failed: Boolean)
+    @Query("UPDATE destinations SET authFailed = 1, authRetryAt = :retryAt WHERE id = :id")
+    abstract suspend fun setLoginRefused(id: Long, retryAt: Long)
+
+    @Query("UPDATE destinations SET authFailed = 0, authRetryAt = NULL WHERE id = :id")
+    abstract suspend fun clearLoginRefused(id: Long)
 
     @Query("UPDATE apps SET destinationId = NULL WHERE destinationId = :id")
     abstract suspend fun detachApps(id: Long)
@@ -170,7 +201,8 @@ abstract class OfframpDao {
     /**
      * Records a finished upload: link updates from [Ledger], the new current version, the app row, and history.
      * Only the upload columns of [app] are written. Destination, folder, versions kept and the enabled switch
-     * come from the row as it is now, so a setting changed during the upload survives.
+     * come from the row as it is now, so a setting changed during the upload survives. Does nothing if the app
+     * was removed in the meantime.
      */
     @Transaction
     open suspend fun recordPublished(
@@ -179,6 +211,7 @@ abstract class OfframpDao {
         newVersion: VersionEntity?,
         upload: UploadEntity,
     ) {
+        val now = app(app.packageName) ?: return
         for (u in updates) {
             val v = version(u.id) ?: continue
             val state = when {
@@ -189,20 +222,23 @@ abstract class OfframpDao {
             updateVersion(v.copy(remotePath = u.remotePath, url = u.url, state = state))
         }
         newVersion?.let { insertVersion(it) }
-        val now = app(app.packageName)
+        // A destination picked during this upload still needs its own copy.
+        val moved = now.destinationId != app.destinationId || now.pathOverride != app.pathOverride
         upsertApp(
-            now?.copy(
+            now.copy(
                 lastVersionCode = app.lastVersionCode,
                 lastVersionName = app.lastVersionName,
                 lastUploadTime = app.lastUploadTime,
                 lastCertDigest = app.lastCertDigest,
                 status = app.status,
                 lastError = app.lastError,
-                failedVersionCode = app.failedVersionCode,
-                progress = app.progress,
-                stage = app.stage,
-                stageVersionCode = app.stageVersionCode,
-            ) ?: app,
+                failedVersionCode = null,
+                retryAt = null,
+                resend = now.resend && moved,
+                progress = -1,
+                stage = "NONE",
+                stageVersionCode = null,
+            ),
         )
         updateUpload(upload)
     }
