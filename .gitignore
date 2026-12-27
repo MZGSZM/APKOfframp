@@ -8,4 +8,5 @@ local.properties
 captures/
 *.jks
 *.keystore
+*.b64
 secrets/
