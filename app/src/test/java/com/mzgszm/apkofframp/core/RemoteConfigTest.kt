@@ -2,6 +2,7 @@ package com.mzgszm.apkofframp.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class RemoteConfigTest {
@@ -82,6 +83,17 @@ class RemoteConfigTest {
             assertFalse(u, u.contains("s3cret"))
             assertFalse(u, u.contains("@"))
         }
+    }
+
+    @Test fun typedCredentialsAreNotStored() {
+        // baseUrl() is what the app saves and shows.
+        assertEquals("https://h/apks/", cfg("https://zack:hunter2@h/apks/?pw=hunter2#x").baseUrl())
+    }
+
+    @Test fun aBadPasswordIsNotQuotedBack() {
+        val e = assertThrows(IllegalArgumentException::class.java) { cfg("https://h/", pw = "secret\nline") }
+        assertFalse(e.message!!.contains("secret"))
+        assertEquals("grün1", cfg("https://h/", pw = "grün1").password)
     }
 
     @Test(expected = IllegalArgumentException::class)

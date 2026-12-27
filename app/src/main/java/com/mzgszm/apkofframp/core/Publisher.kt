@@ -11,7 +11,6 @@ import com.mzgszm.apkofframp.core.copyparty.Up2kUploader
 import com.mzgszm.apkofframp.core.copyparty.VerifyFailedException
 import java.io.File
 import java.io.IOException
-import java.net.URLDecoder
 
 /** How far an upload of one version got. Saved between attempts so a retry knows where to look. */
 enum class Stage { NONE, UPLOADING, STAGED, PLACED }
@@ -48,8 +47,11 @@ data class PublishResult(
     val archived: List<Archived>,
     val pruned: List<List<String>>,
     val warnings: List<String>,
+    /** The server already had this exact file as the current one, so nothing was sent. */
     val alreadyPresent: Boolean,
     val verifiedBy: String,
+    /** Every path left in older/ afterwards, or null when it was not listed. */
+    val kept: Set<String>? = null,
 )
 
 data class TestReport(
@@ -76,15 +78,19 @@ data class TestReport(
  * stage under a hidden name, archive the current file into older/, move the new file
  * into place, prune old versions. Nothing visible changes until the staged file is complete.
  */
-class Publisher(private val client: CopypartyClient, private val remote: RemoteConfig) {
+class Publisher(
+    private val client: CopypartyClient,
+    private val remote: RemoteConfig,
+    private val pause: (Long) -> Unit = Thread::sleep,
+) {
 
     /** Checks the permissions rotation needs and returns copyparty's permission words. */
     fun checkPermissions(folder: List<String>, keep: Int): Set<String> {
         val listing = try {
             nearestListing(folder)
         } catch (e: CopypartyException) {
-            if (e.code == 401 || e.code == 403) {
-                throw AuthFailedException("Login failed or no read access. Check the password and the account's permissions.")
+            if (e.loginRefused) {
+                throw AuthFailedException("Login refused (HTTP ${e.code}). Check the password and the account's permissions.")
             }
             throw e
         }
@@ -109,111 +115,93 @@ class Publisher(private val client: CopypartyClient, private val remote: RemoteC
         }
     }
 
-    fun ensureFolder(folder: List<String>) {
-        if (folder.isEmpty() || client.ls(folder, dots = false) != null) return
-        val parent = folder.dropLast(1)
-        ensureFolder(parent)
-        client.mkdir(parent, folder.last())
+    /** One cheap request that shows whether the server accepts the login. */
+    fun checkLogin() {
+        try {
+            client.ls(remote.baseSegments, dots = false)
+        } catch (e: CopypartyException) {
+            if (e.loginRefused) throw AuthFailedException("Login refused (HTTP ${e.code}). Check the password.")
+            throw e
+        }
     }
 
     fun publish(req: PublishRequest, store: StageStore, onProgress: (Long, Long) -> Unit): PublishResult {
         val warnings = mutableListOf<String>()
         val perms = checkPermissions(req.folder, req.keep)
         val dots = "dot" in perms
-        if (!dots) warnings += "No '.' permission: an interrupted rotation uploads again instead of resuming."
+        if (!dots) warnings += "No '.' permission: staged files are not size-checked, and leftovers of interrupted uploads stay on the server."
 
         val chunks = Up2k.hashFile(req.file)
         val size = req.file.length()
         val stable = Naming.stableName(req.pkg, req.ext)
         val stablePath = req.folder + stable
-        ensureFolder(req.folder)
 
-        var stage = store.load()
-
-        // A forced re-send of the version that is already current: nothing to do if the server has it.
-        if (stage == Stage.NONE && req.previous?.versionCode == req.versionCode && req.hashVerify &&
-            isOurs(req.folder, stable, chunks, size, trustSize = false)
-        ) {
-            prune(req)
-            return PublishResult(stablePath, emptyList(), emptyList(), warnings, alreadyPresent = true, verifiedBy = "hash")
-        }
-
-        // If an earlier attempt got past staging, the new file may already be in place.
-        if (stage == Stage.STAGED || stage == Stage.PLACED) {
-            stage = if (isOurs(req.folder, stable, chunks, size, trustSize = stage == Stage.PLACED)) {
-                Stage.PLACED
-            } else {
-                Stage.NONE
-            }
-        }
-
+        val stage = store.load()
         val archived = mutableListOf<Archived>()
-        var verifyFailures = 0
-        var placeAttempts = 0
-        while (stage != Stage.PLACED) {
+        var alreadyPresent = false
+        var verifiedBy = isOurs(req, stable, chunks, size)
+        if (verifiedBy != null) {
+            // Either an earlier attempt placed it and stopped before that was recorded, or the server simply has it.
+            alreadyPresent = stage != Stage.STAGED && stage != Stage.PLACED
+        } else {
             // 1. Upload under the hidden staging name. A complete staged file costs one handshake.
             store.save(Stage.UPLOADING)
-            var staging = Naming.stagingName(req.versionCode, stable)
-            val res = Up2kUploader(client, remote.maxRequestBytes)
-                .upload(req.folder, staging, req.file, chunks, req.lmodSeconds, onProgress)
-            if (res.name != staging) {
-                // The server renamed it because a different file had the staging name. Use the new name.
-                staging = res.name
-            }
-            // The final handshake returning no missing chunks means the server verified every chunk hash.
-            if (dots) {
-                val seen = client.ls(req.folder, dots = true)?.files?.get(staging)
-                if (seen == null || seen.size != size) {
-                    client.delete(req.folder + staging)
-                    if (++verifyFailures >= 3) throw VerifyFailedException("Staged file did not match after 3 attempts")
-                    continue
-                }
-            }
+            val staged = uploadStaged(req, stable, chunks, size, dots, onProgress)
             store.save(Stage.STAGED)
-
             // 2-3. Archive whatever current file is there, with its own extension.
             archived += archiveCurrent(req)
-
             // 4. Move the staged file to its stable name.
-            try {
-                client.move(req.folder + staging, stablePath)
-            } catch (e: CopypartyException) {
-                if (e.code == 404 && ++placeAttempts < 3) {
-                    // Staged file vanished (without '.' we could not see it). Upload again.
-                    store.save(Stage.NONE)
-                    continue
-                }
-                throw e
-            }
-            stage = Stage.PLACED
+            client.move(staged, stablePath)
             store.save(Stage.PLACED)
+            // Confirm the file sits at the expected path.
+            verifiedBy = verifyFinal(req, stable, chunks, size, warnings)
         }
 
-        // Confirm the file sits at the expected path.
-        val verifiedBy = verifyFinal(req, stable, chunks, size, warnings)
+        val justArchived = archived.map { it.toPath.last() }
+        if (archived.isEmpty()) archived += findArchived(req)
 
         // 5. Prune, and clear out staging leftovers from older attempts.
-        val pruned = prune(req)
-        cleanupStaging(req, dots)
+        val (pruned, kept) = prune(req, justArchived)
+        if (dots && "delete" in perms) cleanupStaging(req)
 
-        return PublishResult(stablePath, archived, pruned, warnings, alreadyPresent = false, verifiedBy = verifiedBy)
+        return PublishResult(stablePath, archived, pruned, warnings, alreadyPresent, verifiedBy, kept)
     }
 
-    private fun isOurs(folder: List<String>, name: String, chunks: List<Chunk>, size: Long, trustSize: Boolean): Boolean {
-        val f = client.ls(folder, dots = false)?.files?.get(name) ?: return false
-        if (f.size != size) return false
-        return try {
-            searchFinds(folder, name, chunks, size)
-        } catch (e: IOException) {
-            trustSize
+    /** Returns the path of the complete staged file. The final handshake means the server verified every chunk hash. */
+    private fun uploadStaged(
+        req: PublishRequest, stable: String, chunks: List<Chunk>, size: Long, dots: Boolean, onProgress: (Long, Long) -> Unit,
+    ): List<String> {
+        val uploader = Up2kUploader(client, remote.maxRequestBytes, { Naming.isStagingFor(it, req.pkg) }, pause)
+        repeat(3) {
+            val up = uploader.upload(req.folder, Naming.stagingName(req.versionCode, stable), req.file, chunks, req.lmodSeconds, onProgress)
+            if (!dots) return up.path
+            if (client.ls(up.dir, dots = true)?.files?.get(up.name)?.size == size) return up.path
+            client.delete(up.path)
         }
+        throw VerifyFailedException("Staged file did not match after 3 attempts")
+    }
+
+    /**
+     * Whether the file with this name is the one being published, and how that is known: "hash", "time" or null.
+     * Without an index (-e2d) there is nothing to search, so the size plus the modified time decides. copyparty
+     * keeps the time sent with an upload, and that is the moment this version was installed on this phone.
+     */
+    private fun isOurs(req: PublishRequest, name: String, chunks: List<Chunk>, size: Long): String? {
+        val f = client.ls(req.folder, dots = false)?.files?.get(name) ?: return null
+        if (f.size != size) return null
+        val found = req.hashVerify && try {
+            searchFinds(req.folder, name, chunks, size)
+        } catch (e: CopypartyException) {
+            false
+        }
+        return if (found) "hash" else if (f.modified == req.lmodSeconds) "time" else null
     }
 
     private fun searchFinds(folder: List<String>, name: String, chunks: List<Chunk>, size: Long): Boolean {
         val want = (folder + name).joinToString("/")
         return client.search(folder, chunks.map { it.hash }, size).any { hit ->
-            val rp = hit.rp.trim('/')
-            rp == want || runCatching { URLDecoder.decode(rp, "UTF-8") }.getOrNull() == want
+            hit.rp.substringBefore('?').trim('/') == want ||
+                runCatching { CopypartyClient.decodeHref(hit.rp).trim('/') }.getOrNull() == want
         }
     }
 
@@ -222,8 +210,7 @@ class Publisher(private val client: CopypartyClient, private val remote: RemoteC
         val present = Naming.stableCandidates(req.pkg).filter { it in listing.files }
         if (present.isEmpty()) return emptyList()
 
-        val older = req.folder + "older"
-        if ("older" !in listing.dirs && client.ls(older, dots = false) == null) client.mkdir(req.folder, "older")
+        val older = req.folder + OLDER
         val existing = client.ls(older, dots = false)?.files?.keys ?: emptySet()
 
         return present.map { name ->
@@ -236,8 +223,26 @@ class Publisher(private val client: CopypartyClient, private val remote: RemoteC
                 dup++
                 target = Naming.archiveName(req.pkg, prevName, prevCode, ext, dup)
             }
+            // copyparty creates older/ if it is missing.
             client.move(req.folder + name, older + target)
             Archived(name, older + target)
+        }
+    }
+
+    /**
+     * Where the previous version went, when an earlier attempt archived it and stopped before that was recorded.
+     * Without this the app would keep the old link, which leads to the new version by now.
+     */
+    private fun findArchived(req: PublishRequest): List<Archived> {
+        val prev = req.previous?.takeIf { it.versionCode != req.versionCode } ?: return emptyList()
+        val older = req.folder + OLDER
+        val files = client.ls(older, dots = false)?.files ?: return emptyList()
+        return listOf("apk", "apks").mapNotNull { ext ->
+            val stem = Naming.archiveName(req.pkg, prev.versionName, prev.versionCode, ext).removeSuffix(".$ext")
+            files.values
+                .filter { it.name == "$stem.$ext" || (it.name.startsWith("$stem~") && it.name.endsWith(".$ext")) }
+                .maxByOrNull { it.modified }
+                ?.let { Archived(Naming.stableName(req.pkg, ext), older + it.name) }
         }
     }
 
@@ -245,7 +250,7 @@ class Publisher(private val client: CopypartyClient, private val remote: RemoteC
         if (req.hashVerify) {
             val found = try {
                 searchFinds(req.folder, stable, chunks, size)
-            } catch (e: IOException) {
+            } catch (e: CopypartyException) {
                 false
             }
             if (found) return "hash"
@@ -257,27 +262,50 @@ class Publisher(private val client: CopypartyClient, private val remote: RemoteC
         return "size"
     }
 
-    /** Deletes the oldest archived versions beyond the versions-kept count. Age comes from the version code. */
-    fun prune(req: PublishRequest): List<List<String>> {
-        if (req.keep == Naming.KEEP_ALL) return emptyList()
-        val older = req.folder + "older"
-        val files = client.ls(older, dots = false)?.files?.keys ?: return emptyList()
-        val ours = files.mapNotNull { name -> Naming.versionCodeFromArchive(req.pkg, name)?.let { name to it } }
-        val doomed = ours
-            .sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenByDescending { it.first })
-            .drop(maxOf(0, req.keep))
-        return doomed.map { (name, _) ->
-            client.delete(older + name)
-            older + name
+    private data class Archive(val name: String, val code: Long, val modified: Long)
+
+    /** Deletes the oldest archived versions beyond the versions-kept count. Returns what went and what is left. */
+    private fun prune(req: PublishRequest, justArchived: List<String>): Pair<List<List<String>>, Set<String>?> {
+        val older = req.folder + OLDER
+        val files = client.ls(older, dots = false)?.files ?: return emptyList<List<String>>() to emptySet()
+        fun paths(names: Collection<String>) = names.map { Naming.vpath(older + it) }.toSet()
+        if (req.keep == Naming.KEEP_ALL) return emptyList<List<String>>() to paths(files.keys)
+
+        // Apps can share a folder. The current files next to older/ tell whose archives are whose.
+        val neighbors = client.ls(req.folder, dots = false)?.files?.keys.orEmpty()
+            .filter { Naming.extensionOf(it) in setOf("apk", "apks") }.map { it.substringBeforeLast('.') }
+        val ours = files.values.mapNotNull { f ->
+            Naming.versionCodeFromArchive(req.pkg, f.name, neighbors)?.let { Archive(f.name, it, f.modified) }
         }
+        val doomed = newestFirst(ours, justArchived).drop(maxOf(0, req.keep)).map { it.name }
+        doomed.forEach { client.delete(older + it) }
+        return doomed.map { older + it } to paths(files.keys - doomed.toSet())
     }
 
-    private fun cleanupStaging(req: PublishRequest, dots: Boolean) {
-        if (!dots || req.keep == Naming.KEEP_ALL) return
+    /**
+     * Newest first by version code. A file archived without a known version, code 0, was the current one on a phone
+     * that had no record of it, so it is placed by its modified time instead of counting as the oldest.
+     */
+    private fun newestFirst(archives: List<Archive>, justArchived: List<String>): List<Archive> {
+        val (first, rest) = archives.partition { it.name in justArchived }
+        val (known, unknown) = rest.partition { it.code > 0 }
+        val out = known.sortedWith(compareByDescending<Archive> { it.code }.thenByDescending { it.modified }.thenByDescending { it.name }).toMutableList()
+        for (u in unknown.sortedBy { it.modified }) {
+            val i = out.indexOfFirst { it.modified <= u.modified }
+            if (i < 0) out.add(u) else out.add(i, u)
+        }
+        return first + out
+    }
+
+    /** Removes every staging file of this app, finished or not. Only one upload per app runs at a time. */
+    private fun cleanupStaging(req: PublishRequest) {
         val files = client.ls(req.folder, dots = true)?.files?.keys ?: return
         for (name in files) {
-            if (Naming.isStagingFor(name, req.pkg)) {
-                runCatching { client.delete(req.folder + name) }
+            if (!Naming.isStagingFor(name, req.pkg)) continue
+            try {
+                client.delete(req.folder + name)
+            } catch (e: CopypartyException) {
+                // A leftover is harmless. The next upload tries again.
             }
         }
     }
@@ -289,12 +317,14 @@ class Publisher(private val client: CopypartyClient, private val remote: RemoteC
         val listing = try {
             client.ls(base, dots = false)
         } catch (e: CopypartyException) {
-            if (e.code == 401 || e.code == 403) {
-                throw AuthFailedException("Login failed or no read access. Check the password.")
+            if (e.loginRefused) {
+                throw AuthFailedException("Login refused (HTTP ${e.code}). Check the password.")
             }
             throw e
         } ?: throw IOException("The destination folder does not exist on the server")
         val perms = listing.perms
+        // With write but no read, copyparty still answers the listing, just without any files.
+        val read = "read" in perms
         notes += "Server reports: " + perms.joinToString(", ").ifEmpty { "no permissions" }
 
         val stamp = System.currentTimeMillis()
@@ -312,7 +342,7 @@ class Publisher(private val client: CopypartyClient, private val remote: RemoteC
         var current: String? = null
         try {
             try {
-                Up2kUploader(client, remote.maxRequestBytes).upload(base, hidden, tmp, chunks, stamp / 1000) { _, _ -> }
+                Up2kUploader(client, remote.maxRequestBytes, pause = pause).upload(base, hidden, tmp, chunks, stamp / 1000) { _, _ -> }
                 write = true
                 current = hidden
             } catch (e: IOException) {
@@ -324,7 +354,7 @@ class Publisher(private val client: CopypartyClient, private val remote: RemoteC
                 } catch (e: IOException) {
                     false
                 }
-                if (!dot) notes += "Hidden files are not listed, so an interrupted rotation uploads again instead of resuming."
+                if (!dot) notes += "Hidden files are not listed, so staged files are not size-checked and leftovers stay on the server."
                 try {
                     client.move(base + hidden, base + visible)
                     move = true
@@ -352,13 +382,25 @@ class Publisher(private val client: CopypartyClient, private val remote: RemoteC
             tmp.delete()
         }
         if (current != null) notes += "Left a test file behind: $current"
-        return TestReport(read = true, write = write, move = move, delete = delete, dot = dot, hashVerify = hashVerify, notes = notes)
+        return TestReport(read = read, write = write, move = move, delete = delete, dot = dot, hashVerify = hashVerify, notes = notes)
     }
 
-    /** Uploads and deletes a throwaway file of the maximum request size in one request. */
-    fun testRequestSize() {
-        val path = remote.baseSegments + ".offramp-size-test-${System.currentTimeMillis()}.bin"
-        client.putRaw(path, remote.maxRequestBytes)
-        client.delete(path)
+    /**
+     * Uploads a throwaway file of the maximum request size in one request, then deletes it.
+     * Returns a note if the upload passed but the file could not be deleted.
+     */
+    fun testRequestSize(): String? {
+        val name = ".offramp-size-test-${System.currentTimeMillis()}.bin"
+        client.putRaw(remote.baseSegments + name, remote.maxRequestBytes)
+        return try {
+            client.delete(remote.baseSegments + name)
+            null
+        } catch (e: CopypartyException) {
+            "The test file could not be deleted, so $name is still on the server. ${e.message}"
+        }
+    }
+
+    private companion object {
+        const val OLDER = "older"
     }
 }

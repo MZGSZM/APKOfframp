@@ -4,6 +4,7 @@ import com.mzgszm.apkofframp.core.copyparty.AuthFailedException
 import com.mzgszm.apkofframp.core.copyparty.CopypartyClient
 import com.mzgszm.apkofframp.core.copyparty.CopypartyException
 import com.mzgszm.apkofframp.core.copyparty.PermissionMissingException
+import com.mzgszm.apkofframp.core.copyparty.UnsafeSplitException
 import com.mzgszm.apkofframp.core.copyparty.Up2k
 import com.mzgszm.apkofframp.core.copyparty.Up2kUploader
 import okhttp3.OkHttpClient
@@ -32,9 +33,11 @@ class CopypartyEndToEndTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private val pkg = "com.example.app"
-    private var counter = 0
 
     companion object {
+        /** Shared by all tests. The server recognizes content it has seen, so no two tests may use the same bytes. */
+        private var counter = 0
+
         private lateinit var root: File
         private lateinit var server: CopypartyHarness
         private lateinit var proxy: CapProxy
@@ -67,17 +70,20 @@ class CopypartyEndToEndTest {
     private fun remote(volume: String = "apks", password: String? = "hunter", maxRequest: Long = RemoteConfig.mib(32)) =
         RemoteConfig("${proxy.baseUrl}/$volume/", password, maxRequest, allowHttp = true)
 
-    private fun publisher(r: RemoteConfig) = Publisher(CopypartyClient(r, http), r)
+    /** The waits between tries are real seconds in the app. Here they only have to happen. */
+    private val pauses = mutableListOf<Long>()
+
+    private fun publisher(r: RemoteConfig) = Publisher(CopypartyClient(r, http), r) { pauses += it; Thread.sleep(minOf(it, 20L)) }
 
     private fun apk(size: Int): File = tmp.newFile("v${counter++}.apk").apply { writeBytes(Random(counter * 7919).nextBytes(size)) }
 
     private fun request(
         r: RemoteConfig, folderName: String, code: Long, file: File, keep: Int = 3,
-        previous: PreviousVersion? = null, ext: String = "apk",
+        previous: PreviousVersion? = null, ext: String = "apk", hashVerify: Boolean = true,
     ) = PublishRequest(
         pkg = pkg, versionCode = code, versionName = "1.$code", file = file, ext = ext,
         folder = r.folder(pkg, folderName), keep = keep, previous = previous,
-        lmodSeconds = 1_700_000_000 + code, hashVerify = true,
+        lmodSeconds = 1_700_000_000 + code, hashVerify = hashVerify,
     )
 
     private fun disk(volume: String, folderName: String) = File(server.dirs.getValue(volume), folderName)
@@ -161,7 +167,7 @@ class CopypartyEndToEndTest {
     }
 
     @Test fun interruptedUploadResumes() {
-        val r = remote()
+        val r = remote(maxRequest = RemoteConfig.mib(1)) // one chunk per request, so they can be counted
         val name = appFolderName()
         val f = apk(6 * 1024 * 1024 + 500) // 1 MiB chunks: 7 of them
         val chunks = Up2k.hashFile(f).size
@@ -173,8 +179,9 @@ class CopypartyEndToEndTest {
             publisher(r).publish(request(r, name, 3, f), store) { _, _ -> }
             fail("the proxy should have cut the upload")
         } catch (e: IOException) {
-            // expected
+            assertTrue(e.message, e.message!!.contains("stopped accepting"))
         }
+        assertTrue("it waits longer than copyparty locks a chunk", pauses.sum() > 128_000)
         assertEquals(Stage.UPLOADING, store.stage)
         assertFalse(File(disk("apks", name), "$pkg.apk").exists())
 
@@ -217,8 +224,187 @@ class CopypartyEndToEndTest {
         // The app died after the move but before saving. The retry must not archive v2 over itself.
         val res = publisher(r).publish(request(r, name, 2, v2, previous = PreviousVersion("1.1", 1)), MemoryStageStore(Stage.PLACED)) { _, _ -> }
         assertEquals(0, proxy.chunkPosts.get())
-        assertEquals(emptyList<Archived>(), res.archived)
+        assertFalse("it was uploaded, only in an earlier attempt", res.alreadyPresent)
+        assertEquals("the old version's new place is found again",
+            listOf(Archived("$pkg.apk", r.folder(pkg, name) + "older" + "${pkg}_1.1_1.apk")), res.archived)
         assertEquals(listOf("${pkg}_1.1_1.apk"), disk("apks", name).resolve("older").list()!!.toList())
+    }
+
+    @Test fun lostReplyToTheFinalMoveIsRepaired() {
+        for (volume in listOf("apks", "noindex")) {
+            val r = remote(volume)
+            val name = appFolderName()
+            val v1 = apk(120_000)
+            val v2 = apk(120_001)
+            publisher(r).publish(request(r, name, 1, v1), MemoryStageStore()) { _, _ -> }
+            val store = MemoryStageStore()
+            val req = request(r, name, 2, v2, keep = 1, previous = PreviousVersion("1.1", 1))
+            proxy.loseReplyTo = ".incoming-2-$pkg.apk.part?move="
+            try {
+                publisher(r).publish(req, store) { _, _ -> }
+                fail("the reply was lost")
+            } catch (e: CopypartyException) {
+                assertEquals(502, e.code)
+            }
+            assertEquals(Stage.STAGED, store.stage)
+
+            proxy.reset()
+            publisher(r).publish(req, store) { _, _ -> }
+            assertEquals("$volume: nothing is sent again", 0, proxy.chunkPosts.get())
+            val dir = disk(volume, name)
+            assertArrayEquals(v2.readBytes(), File(dir, "$pkg.apk").readBytes())
+            assertEquals("$volume: the real old version is the one that is kept",
+                listOf("${pkg}_1.1_1.apk"), dir.resolve("older").list()!!.toList())
+            assertArrayEquals(v1.readBytes(), File(dir, "older/${pkg}_1.1_1.apk").readBytes())
+        }
+    }
+
+    @Test fun aCurrentFileNobodyRecordedCountsAsTheNewestOldVersion() {
+        // A new phone, or cleared app data: the server has v1 to v4, and the app knows none of them.
+        val r = remote()
+        val name = appFolderName()
+        val files = publishSeries(r, name, n = 4, keep = 3)
+        publisher(r).publish(request(r, name, 5, apk(41_000), keep = 3, previous = null), MemoryStageStore()) { _, _ -> }
+        val older = disk("apks", name).resolve("older")
+        assertEquals(listOf("${pkg}_1.2_2.apk", "${pkg}_1.3_3.apk", "${pkg}_unknown_0.apk"), older.list()!!.sorted())
+        assertArrayEquals(files.getValue(4).readBytes(), File(older, "${pkg}_unknown_0.apk").readBytes())
+
+        // Still true one version later, when it is no longer the file that was just archived.
+        publisher(r).publish(request(r, name, 6, apk(41_001), keep = 3, previous = PreviousVersion("1.5", 5)), MemoryStageStore()) { _, _ -> }
+        assertEquals(listOf("${pkg}_1.3_3.apk", "${pkg}_1.5_5.apk", "${pkg}_unknown_0.apk"), older.list()!!.sorted())
+    }
+
+    @Test fun pruningLeavesAnotherAppInTheSameFolderAlone() {
+        val r = remote()
+        val name = appFolderName()
+        val dir = disk("apks", name).apply { resolve("older").mkdirs() }
+        File(dir, "${pkg}_pro.apk").writeText("current")
+        val theirs = (1..4).map { "${pkg}_pro_1.${it}_$it.apk" }
+        theirs.forEach { File(dir, "older/$it").writeText(it) }
+        publishSeries(r, name, n = 3, keep = 1)
+        assertEquals((theirs + "${pkg}_1.2_2.apk").sorted(), dir.resolve("older").list()!!.sorted())
+    }
+
+    @Test fun withoutAnIndexSendingTheSameVersionAgainChangesNothing() {
+        val r = remote("noindex")
+        val name = appFolderName()
+        val files = publishSeries(r, name, n = 3, keep = 2)
+        proxy.reset()
+        repeat(3) {
+            val res = publisher(r).publish(
+                request(r, name, 3, files.getValue(3), keep = 2, previous = PreviousVersion("1.3", 3)), MemoryStageStore(),
+            ) { _, _ -> }
+            assertTrue(res.alreadyPresent)
+            assertEquals("time", res.verifiedBy)
+        }
+        assertEquals(0, proxy.chunkPosts.get())
+        assertEquals(listOf("${pkg}_1.1_1.apk", "${pkg}_1.2_2.apk"), disk("noindex", name).resolve("older").list()!!.sorted())
+    }
+
+    @Test fun aFolderChangedDuringAnUploadIsFinishedInTheNewOne() {
+        for (volume in listOf("apks", "noindex")) {
+            val r = remote(volume, maxRequest = RemoteConfig.mib(1))
+            val before = appFolderName()
+            val after = appFolderName()
+            val f = apk(4 * 1024 * 1024)
+            proxy.reset()
+            proxy.failChunksAfter = 2
+            try {
+                publisher(r).publish(request(r, before, 1, f), MemoryStageStore()) { _, _ -> }
+                fail("the proxy should have cut the upload")
+            } catch (e: IOException) {
+                // expected
+            }
+            proxy.reset()
+            publisher(r).publish(request(r, after, 1, f), MemoryStageStore()) { _, _ -> }
+            assertEquals("$volume: what the server already had is used", 2, proxy.chunkPosts.get())
+            assertArrayEquals(f.readBytes(), File(disk(volume, after), "$pkg.apk").readBytes())
+            assertEquals("$volume: nothing hidden is left", listOf("$pkg.apk"), disk(volume, after).list()!!.filter { it != "older" })
+            assertTrue(volume, disk(volume, before).list().orEmpty().none { it.contains("incoming") })
+        }
+    }
+
+    @Test fun otherContentUnderTheSameStagingNameStillEndsClean() {
+        // The same version code with other bytes, such as a split added after the first attempt.
+        val r = remote(maxRequest = RemoteConfig.mib(1))
+        val name = appFolderName()
+        proxy.failChunksAfter = 1
+        try {
+            publisher(r).publish(request(r, name, 1, apk(3 * 1024 * 1024)), MemoryStageStore()) { _, _ -> }
+            fail("the proxy should have cut the upload")
+        } catch (e: IOException) {
+            // expected
+        }
+        proxy.reset()
+        // The second one is interrupted as well, after the server gave it another name.
+        val second = apk(3 * 1024 * 1024)
+        proxy.failChunksAfter = 1
+        try {
+            publisher(r).publish(request(r, name, 1, second), MemoryStageStore()) { _, _ -> }
+            fail("the proxy should have cut the upload")
+        } catch (e: IOException) {
+            // expected
+        }
+        proxy.reset()
+        publisher(r).publish(request(r, name, 1, second), MemoryStageStore()) { _, _ -> }
+        assertEquals("only what is missing is sent", 2, proxy.chunkPosts.get())
+        assertArrayEquals(second.readBytes(), File(disk("apks", name), "$pkg.apk").readBytes())
+        assertEquals("no hidden leftovers, finished or not", listOf("$pkg.apk"), disk("apks", name).list()!!.toList())
+    }
+
+    @Test fun aLockedChunkIsWaitedFor() {
+        val r = remote()
+        val name = appFolderName()
+        val f = apk(2 * 1024 * 1024)
+        proxy.busyChunks.set(20)
+        publisher(r).publish(request(r, name, 1, f), MemoryStageStore()) { _, _ -> }
+        assertEquals(20, pauses.size)
+        assertArrayEquals(f.readBytes(), File(disk("apks", name), "$pkg.apk").readBytes())
+    }
+
+    @Test fun smallChunksShareARequest() {
+        val r = remote()
+        val name = appFolderName()
+        // 20 chunks, two of them the same as another one, which breaks the row they are sent in.
+        val part = Random(99).nextBytes(1024 * 1024)
+        val f = apk(20 * 1024 * 1024)
+        java.io.RandomAccessFile(f, "rw").use { raf ->
+            for (i in listOf(3L, 4L, 11L)) { raf.seek(i * part.size); raf.write(part) }
+        }
+        publisher(r).publish(request(r, name, 1, f), MemoryStageStore()) { _, _ -> }
+        assertTrue("${proxy.chunkPosts.get()} requests for 20 chunks", proxy.chunkPosts.get() <= 5)
+        assertTrue(proxy.largestBody.get() <= Up2kUploader.JOIN_BYTES)
+        assertArrayEquals(f.readBytes(), File(disk("apks", name), "$pkg.apk").readBytes())
+    }
+
+    @Test fun aProxyWithALowerLimitGetsSingleChunks() {
+        proxy.capBytes = 2L * 1024 * 1024
+        val r = remote()
+        val name = appFolderName()
+        val f = apk(6 * 1024 * 1024)
+        publisher(r).publish(request(r, name, 1, f), MemoryStageStore()) { _, _ -> }
+        assertEquals(6, proxy.chunkPosts.get())
+        assertArrayEquals(f.readBytes(), File(disk("apks", name), "$pkg.apk").readBytes())
+    }
+
+    @Test fun aFileThatCopypartyWouldDamageIsRefused() {
+        val r = remote(maxRequest = 256L * 1024)
+        val f = apk(3 * 1024 * 1024).apply { writeBytes(ByteArray(3 * 1024 * 1024)) } // three identical chunks
+        try {
+            publisher(r).publish(request(r, appFolderName(), 1, f), MemoryStageStore()) { _, _ -> }
+            fail("repeated chunks cannot go in pieces")
+        } catch (e: UnsafeSplitException) {
+            assertTrue(e.message, e.message!!.contains("at least 1 MiB"))
+        }
+        assertEquals(0, proxy.chunkPosts.get())
+    }
+
+    @Test fun linksWithFilekeysWork() {
+        val r = remote("filekey")
+        val name = appFolderName()
+        publishSeries(r, name, n = 3, keep = 1)
+        assertEquals(listOf("${pkg}_1.2_2.apk"), disk("filekey", name).resolve("older").list()!!.toList())
+        assertEquals(setOf("$pkg.apk", "older"), disk("filekey", name).list()!!.toSet())
     }
 
     @Test fun chunkAboveTheCapGoesInPieces() {
@@ -313,11 +499,15 @@ class CopypartyEndToEndTest {
         assertFalse(limited.move)
         assertFalse(limited.delete)
         assertEquals(listOf("m", "d", "."), limited.missing())
+
+        assertTrue("r is reported when it is missing", "r" in publisher(remote("noread")).testConnection().missing())
     }
 
     @Test fun testRequestSizePassesUnderTheCapAndFailsOverIt() {
         proxy.capBytes = 1024L * 1024
-        publisher(remote(maxRequest = 1024L * 1024)).testRequestSize()
+        assertEquals(null, publisher(remote(maxRequest = 1024L * 1024)).testRequestSize())
+        // The size is fine here, only the cleanup is not allowed.
+        assertTrue(publisher(remote("limited", maxRequest = 1024L * 1024)).testRequestSize()!!.contains("still on the server"))
         try {
             publisher(remote(maxRequest = 2L * 1024 * 1024)).testRequestSize()
             fail("2 MiB should not pass a 1 MiB cap")
