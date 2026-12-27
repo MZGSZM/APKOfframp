@@ -5,15 +5,15 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-// The release workflow passes -PofframpVersion=1.2.3 from the git tag.
-val offrampVersion: String = providers.gradleProperty("offrampVersion").orNull ?: "0.1.0"
+// The version sits in gradle.properties. The Release workflow passes -PofframpVersion=1.2.0-rc1 from the git tag.
+val offrampVersion: String = providers.gradleProperty("offrampVersion").get()
 
+// 1.2.0-rc1 is 100200001 and 1.2.0 is 100200099, so each candidate and then the full release counts as an update.
+// tools/check_release_apk.sh works out the same number. Change both together.
 fun versionCodeOf(name: String): Int {
-    val parts = name.removePrefix("v").substringBefore('-').split('.')
-    require(parts.size == 3) { "Version must look like 1.2.3, got $name" }
-    val (major, minor, patch) = parts.map { it.toInt() }
-    require(minor < 1000 && patch < 1000) { "Minor and patch must stay below 1000" }
-    return major * 1_000_000 + minor * 1_000 + patch
+    val parts = Regex("""(\d+)\.(\d{1,3})\.(\d{1,3})(?:-rc([1-9]|[1-8]\d|9[0-8]))?""").matchEntire(name)
+    val (major, minor, patch, rc) = requireNotNull(parts) { "Version must look like 1.2.0 or 1.2.0-rc1, got $name" }.destructured
+    return (major.toInt() * 1_000_000 + minor.toInt() * 1_000 + patch.toInt()) * 100 + rc.ifEmpty { "99" }.toInt()
 }
 
 // Release signing comes from environment variables set by the release workflow.
