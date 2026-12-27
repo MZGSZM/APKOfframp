@@ -3,6 +3,10 @@ package com.mzgszm.apkofframp.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,11 +24,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.mzgszm.apkofframp.R
+import com.mzgszm.apkofframp.data.AppEntity
 import com.mzgszm.apkofframp.data.AppStatus
 import com.mzgszm.apkofframp.graph
 import kotlinx.coroutines.Dispatchers
@@ -32,12 +39,27 @@ import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
+/**
+ * For the screens with the bottom bar: keeps clear of that bar, and of the camera cutout and the navigation
+ * buttons at the sides in landscape. The top is left to the app bar.
+ */
+@Composable
+fun Modifier.insideTabs(outer: PaddingValues): Modifier {
+    val direction = LocalLayoutDirection.current
+    val space = PaddingValues(
+        start = outer.calculateStartPadding(direction), end = outer.calculateEndPadding(direction),
+        bottom = outer.calculateBottomPadding(),
+    )
+    return padding(space).consumeWindowInsets(space)
+}
+
 @Composable
 fun AppIcon(pkg: String, size: Dp = 40.dp) {
     val ctx = LocalContext.current
-    val icon by produceState<ImageBitmap?>(null, pkg) {
+    val px = with(LocalDensity.current) { size.roundToPx() }
+    val icon by produceState<ImageBitmap?>(null, pkg, px) {
         value = withContext(Dispatchers.IO) {
-            runCatching { ctx.graph.installed.icon(pkg)?.toBitmap(96, 96)?.asImageBitmap() }.getOrNull()
+            runCatching { ctx.graph.installed.icon(pkg)?.toBitmap(px, px)?.asImageBitmap() }.getOrNull()
         }
     }
     val bmp = icon
@@ -58,8 +80,9 @@ data class ChipColors(val container: Color, val content: Color)
 
 /** Status colors come from scheme roles only, so every theme works. */
 @Composable
-fun statusColors(status: AppStatus): ChipColors {
+fun statusColors(status: AppStatus, enabled: Boolean = true): ChipColors {
     val c = MaterialTheme.colorScheme
+    if (!enabled) return ChipColors(c.surfaceVariant, c.onSurfaceVariant)
     return when (status) {
         AppStatus.UP_TO_DATE -> ChipColors(c.secondaryContainer, c.onSecondaryContainer)
         AppStatus.UPLOADING, AppStatus.PENDING -> ChipColors(c.primaryContainer, c.onPrimaryContainer)
@@ -78,11 +101,13 @@ fun statusLabel(status: AppStatus, progress: Int): String = when (status) {
     AppStatus.PAUSED -> "Paused"
 }
 
+/** An app that is switched off shows that, unless an upload the user asked for is under way. */
 @Composable
-fun StatusChip(status: AppStatus, progress: Int) {
-    val colors = statusColors(status)
+fun StatusChip(app: AppEntity) {
+    val off = !app.enabled && app.status != AppStatus.UPLOADING
+    val colors = statusColors(app.status, enabled = !off)
     Surface(color = colors.container, contentColor = colors.content, shape = RoundedCornerShape(8.dp)) {
-        Text(statusLabel(status, progress), style = MaterialTheme.typography.labelMedium,
+        Text(if (off) "Off" else statusLabel(app.status, app.progress), style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
     }
 }

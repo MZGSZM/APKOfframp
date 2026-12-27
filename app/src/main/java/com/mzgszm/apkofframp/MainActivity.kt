@@ -24,11 +24,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        handle(intent)
-        // A sweep runs whenever the app opens.
-        Work.sweepNow(this)
+        // Only on a real start. Rotating the phone recreates this too, with the same intent.
+        if (savedInstanceState == null) {
+            handle(intent)
+            // A sweep runs whenever the app opens.
+            Work.sweepNow(this)
+        }
         setContent {
-            val settings by graph.settings.flow.collectAsStateWithLifecycle(Settings())
+            // Nothing is drawn until the settings are read, or the wrong theme would flash first.
+            val loaded by graph.settings.flow.collectAsStateWithLifecycle<Settings?>(null)
+            val settings = loaded ?: return@setContent
             OfframpTheme(settings.theme, settings.dynamicColor) {
                 OfframpNav(openPkg = openPkg.value, onOpened = { openPkg.value = null })
             }
