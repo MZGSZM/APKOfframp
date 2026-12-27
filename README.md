@@ -1,10 +1,10 @@
 # APK Offramp
 
+APK Offramp copies app updates off a phone that has Play Services and uploads them to your own copyparty server, so a second device without Play Services can install them with ObtainX. It's for anyone who buys apps on one phone and uses them on another one without Google.
+
 ![APK Offramp](docs/social-preview.png)
 
-APK Offramp copies app updates off a phone that has Play Services and uploads them to your own copyparty server, so a second device without Play Services can install them with ObtainX.
-
-It never talks to Google. The Play Store on your phone does the updating, and Offramp only reads the APK files that are already installed. No root, no Shizuku, no accessibility tricks.
+It never talks to Google. The Play Store on your phone does the updating, and Offramp only reads the APK files that are already installed. No root, no Shizuku, no accessibility tricks. It talks to the copyparty destinations you add and nothing else: no analytics, no crash reporting, no update checks.
 
 ## How it works
 
@@ -27,21 +27,42 @@ https://files.example.com/apks/com.example.app/
 
 Split apps get `com.example.app.apks` instead. The current file always keeps the same name, so ObtainX can watch one URL forever.
 
-## What it talks to
+## What you need
 
-Only the copyparty destinations you add. No Google APIs, no Play Services or Firebase libraries, no analytics, no crash reporting, no update checks.
+* A source phone on Android 8.0 or newer, with the apps you bought.
+* A target device with ObtainX and, for split apps, an installer that takes `.apks` (InstallerX or App Manager).
+* A copyparty server you control, reachable from the source phone over HTTPS with a certificate the phone trusts. Plain HTTP is not supported, since Android blocks it and it would send the password in the open.
+* A copyparty account with `r`, `w`, `m` and `d` on the destination folder. `.` is recommended. The next section says what they are for.
 
-## Prerequisites
+## Set up copyparty
 
-- A source phone on Android 8.0 or newer, with the apps you bought.
-- A target device with ObtainX and, for split apps, an installer that takes `.apks` (InstallerX or App Manager).
-- A copyparty server you control, reachable from the source phone over HTTPS with a certificate the phone trusts. Plain HTTP is not supported, since Android blocks it and it would send the password in the open.
-- A copyparty account with `r`, `w`, `m` and `d` on the destination folder. `.` is recommended. Details below.
+1. Add a private volume and an account for it. I run copyparty with one private volume for this, something like:
 
-## Install Offramp
+   ```
+   copyparty -a username:yourpassword -v /srv/apks:apks:rwmd.,username -e2d
+   ```
 
-1. Download `apkofframp-X.Y.Z.apk` and `apkofframp-X.Y.Z.apk.sha256` from the [Releases page](https://github.com/MZGSZM/APKOfframp/releases).
-2. Check the download: `sha256sum -c apkofframp-X.Y.Z.apk.sha256`.
+2. KEEP THE FOLDER PRIVATE. It holds copies of paid apps, and a copied link works for anyone who can read that folder.
+3. Open the folder's address in a private browser window. It should list nothing until you log in.
+
+This is what the permissions are for:
+
+| Permission | Used for |
+|---|---|
+| `r` | Listing folders and checking file sizes |
+| `w` | Uploading staged files, moving files into `older/` and into place |
+| `m` | Moving files out of the main folder and out of staging |
+| `d` | Pruning old versions, cleanup after Test connection |
+| `.` | Seeing hidden staging files, to check their size and to clean up after interrupted uploads |
+
+Rotation needs `r`, `w` and `m`, plus `d` unless versions kept is set to "all". If one is missing the app pauses and a notification names the letter. Fix it on the server, then tap **Retry** on the notification or **Re-test and resume** on the app.
+
+`-e2d` turns on the file index. With it, Offramp confirms each upload by asking copyparty to find the file by its chunk hashes. Without it, Offramp falls back to comparing the size and the modified time.
+
+## Install
+
+1. Download `apkofframp-X.Y.Z.apk` from the [Releases page](https://github.com/MZGSZM/APKOfframp/releases).
+2. Check the download: `sha256sum apkofframp-X.Y.Z.apk`. It has to print the same SHA-256 that GitHub shows next to the file.
 3. Check the signing certificate: `apksigner verify --print-certs apkofframp-X.Y.Z.apk`. The `SHA-256 digest` line must match this one. `apksigner` prints it in lowercase without the colons, which is the same thing:
 
    `Release certificate SHA-256: 61:B6:41:BC:5D:4D:95:E1:18:3F:60:DA:4B:26:DB:81:21:6F:32:FE:BE:A9:EE:36:32:AE:37:BD:69:27:45:C6`
@@ -73,6 +94,8 @@ Only the copyparty destinations you add. No Google APIs, no Play Services or Fir
 5. On the phone, allow your browser or file manager to install unknown apps, since that is how sideloading works.
 6. Open the APK and install it.
 
+Now APK Offramp is on your phone, and it does nothing until you set it up.
+
 To keep Offramp itself updated, add `https://github.com/MZGSZM/APKOfframp` to ObtainX as a GitHub source. ObtainX picks up each new release from there.
 
 ## Set it up
@@ -88,34 +111,14 @@ To keep Offramp itself updated, add `https://github.com/MZGSZM/APKOfframp` to Ob
 
 Now Offramp checks your apps on its own, uploads each new version, and shows the links on each app's detail screen.
 
-## copyparty setup
-
-I run copyparty with one private volume for this. Something like:
-
-```
-copyparty -a username:yourpassword -v /srv/apks:apks:rwmd.,username -e2d
-```
-
-| Permission | Used for |
-|---|---|
-| `r` | Listing folders and checking file sizes |
-| `w` | Uploading staged files, moving files into `older/` and into place |
-| `m` | Moving files out of the main folder and out of staging |
-| `d` | Pruning old versions, cleanup after Test connection |
-| `.` | Seeing hidden staging files, to check their size and to clean up after interrupted uploads |
-
-Rotation needs `r`, `w` and `m`, plus `d` unless versions kept is set to "all". If one is missing the app pauses and a notification names the letter. Fix it on the server, then tap **Retry** on the notification or **Re-test and resume** on the app.
-
-`-e2d` turns on the file index. With it, Offramp confirms each upload by asking copyparty to find the file by its chunk hashes. Without it, Offramp falls back to comparing the size and the modified time.
-
-KEEP THE FOLDER PRIVATE. It holds copies of paid apps, and a copied link works for anyone who can read that folder.
-
 ## Point ObtainX at an app
 
 1. In ObtainX, add an app with the HTML source.
 2. Use the app folder URL, such as `https://files.example.com/apks/com.example.app/`. The folder page lists only the current file, because `older/` shows up as a folder link.
 3. Since the folder is private, add a request header with your copyparty password: `PW: yourpassword`, or `PW: user:password` if your server runs with `--usernames`. A separate read-only account for the target device is a good idea.
 4. Split apps are `.apks` files. Current ObtainX versions find them without any setting. If yours does not, set the link filter to match `.apks`.
+
+Now ObtainX sees each new version once Offramp has uploaded it.
 
 ## Settings
 
@@ -147,46 +150,47 @@ The default destination's own Default switch is locked on. To move the default, 
 
 ## When an upload fails
 
-- **Network trouble:** Offramp keeps trying for a day, a little less often each time, and picks up where it stopped. Android gives background jobs about ten minutes at a time, so a big app goes up in several rounds.
-- **Anything else**, such as no free space or a request your proxy refuses: you get one notification, and it is tried again after 6 hours. **Retry** does it right away.
-- **The server refuses the login:** uploads to that destination stop, so a wrong password is not sent over and over. The apps that are waiting say why. It is tried again every hour, in case it was a ban that passes.
-- **Cancel** on the progress notification leaves that version alone until you tap **Retry** or a newer one arrives.
+* **Network trouble:** Offramp keeps trying for a day, a little less often each time, and picks up where it stopped. Android gives background jobs about ten minutes at a time, so a big app goes up in several rounds.
+* **Anything else**, such as no free space or a request your proxy refuses: you get one notification, and it is tried again after 6 hours. **Retry** does it right away.
+* **The server refuses the login:** uploads to that destination stop, so a wrong password is not sent over and over. The apps that are waiting say why. It is tried again every hour, in case it was a ban that passes.
+* **Cancel** on the progress notification leaves that version alone until you tap **Retry** or a newer one arrives.
+
+## Good to know
+
+* **Upload now on a version already there.** If the server already has identical bytes at the stable path, nothing is uploaded or rotated, and history records it as Skipped. Without `-e2d`, the same size and modified time count as identical.
+* **A file Offramp has no record of.** On a new phone, or after clearing the app's data, the current file on the server is archived as `<package>_unknown_0`, and counts as the newest of the old versions when pruning.
+* **Repeated parts.** copyparty (1.20.29) damages a file when two of its chunks are identical and each is sent in pieces, and its own hash check does not notice. Offramp refuses that combination and tells you which Maximum request size avoids it. At the default of 32 MiB it only concerns files over 8 GiB.
+* **Split mismatch.** Splits copied from your phone fit your phone's CPU, screen density and language. On a very different target device an install can fail or miss resources.
+* **Extraction.** Offramp reads `sourceDir` and `splitSourceDirs` with plain file reads. If an app's files cannot be read that way, it is marked failed with a clear message and not retried.
 
 ## Build it yourself
 
-Prerequisites: JDK 17 or newer (CI uses 21) and the Android SDK. Android Studio brings both. The build uses the Gradle wrapper, so nothing else.
+You need JDK 17 or newer (CI uses 21) and the Android SDK with the 37.1 platform. Android Studio brings both. The build uses the Gradle wrapper, so nothing else.
 
 1. `git clone https://github.com/MZGSZM/APKOfframp.git`
 2. `cd APKOfframp`
 3. `./gradlew :app:assembleDebug`, since the debug build signs with your local debug key and installs beside a release build (it gets a `.debug` suffix).
-4. The APK is in `app/build/outputs/apk/debug/`.
+4. Install the APK from `app/build/outputs/apk/debug/`.
 
-### Tests
+The tests are in [maintenance.md](maintenance.md).
 
-- `./gradlew :app:testDebugUnitTest` runs the JVM tests: version rules, package IDs, URLs and naming, the settle check with a fake clock, bundling, kept-version links, and end-to-end runs against a real copyparty.
-- The copyparty tests start a throwaway server, so they need `pip install copyparty`. Without it they are skipped. Set `REQUIRE_COPYPARTY=1` to make them fail instead, which is what CI does. Set `COPYPARTY_PYTHON` if your Python is not `python3`.
-- `./gradlew :app:connectedDebugAndroidTest` runs the instrumented tests on a device or emulator: channels, the Copy link action, Room and its upgrade from 1.1.0, theming, retry and cancel, and a real app going from install to update to the server. That last part needs two builds of the test app on the device and a copyparty server; see `.github/workflows/emulator.yml` for the exact steps. Without them it is skipped, and in CI it fails.
+## Making a release
 
-## Releases
+The version is `offrampVersion` in `gradle.properties`, without any `-rc`. `1.2.0` is right for `v1.2.0-rc1` and for `v1.2.0`.
 
-GitHub Actions has three workflows:
+1. On `main`, check that `offrampVersion` is the version you are releasing.
+2. Check that the newest entry in `CHANGELOG.md` is for the exact tag you are about to make, headed like `## 2027.10.01 - v1.2.0 - Short description`, since the release's title and notes are made from it. A test release has its own entry, like `v1.2.0-rc1`. The full release gets a new one on top of it, and its notes include every entry below it down to the last full release. If nothing changed since the test release, it only says `* No changes since v1.2.0-rc1.`
+3. Go to Releases, draft a new release, and create a new tag there on `main`, like `v1.2.0`. Leave the title and the notes empty, since the workflow writes both.
+4. For a test release, use a tag like `v1.2.0-rc1` and tick **Set as a pre-release**. The next one of the same version is `v1.2.0-rc2`.
+5. Publish it. There is no APK on it until the workflow has run.
+6. Go to Actions, click **Release**, click **Run workflow**, pick that tag under **Use workflow from**, and run it.
+7. Approve the `release` environment when it asks, which is after the tests, about ten minutes in. If it does not ask, the environment is not set up yet. See below.
 
-- **CI** on every push and pull request: lint, unit tests (with copyparty), a debug build and an unsigned release build. The debug APK is attached to the run.
-- **Emulator tests** on pull requests and `main`: instrumented tests on an API 35 emulator with KVM.
-- **Release**, only when you run it by hand on a tag and approve it: builds the signed APK, checks its certificate, creates a signed build provenance attestation, and attaches the APK, its `.sha256`, and the attestation bundle (`.sigstore.json`) to that tag's GitHub Release. Attestations only work on public repositories unless the account has GitHub Enterprise Cloud.
+Now the release has the signed APK, its attestation (`.sigstore.json`), a title and its notes.
 
-The version name comes from the tag. The version code is `major * 1000000 + minor * 1000 + patch`, so it goes up with every version. A pre-release such as `v1.2.3-rc1` has the same version code as `v1.2.3`, so the final release installs over it.
+The workflow stops before it builds anything, and says how to fix it, if you ran it on a branch, if the tag has no published release, if the pre-release box does not match the tag, or if `gradle.properties` or `CHANGELOG.md` is not at that version. If a test or the build fails, nothing gets attached. You can run it again on the same tag, which replaces the files, the title and the notes.
 
-### Making a release
-
-1. On `main`, check that `CHANGELOG.md` has an entry for the version, headed like `## [1.2.3] - 2027-01-15`, since the release notes are made from it. Move anything under `[Unreleased]` into it, and update the links at the bottom of the file.
-2. Go to Releases, draft a new release, create a new tag there on `main`, like `v1.2.3`, and publish it. For a test build, use a tag like `v1.2.3-rc1` and tick **Set as a pre-release**. It uses the same `1.2.3` entry.
-3. Go to Actions, click **Release**, click **Run workflow**, pick that tag under **Use workflow from**, and run it.
-4. Approve the `release` environment when it asks. If it does not ask, the environment is not set up yet. See the signing setup below.
-
-Now the workflow builds from that tag, attaches the files to the release, names it, and writes its notes from `CHANGELOG.md`. Anything you typed in the release's title or description gets replaced. The release has no APK until the run finishes.
-
-It stops before building anything, and says why, if you ran it on a branch, if the tag has no published release, if the pre-release box does not match the tag, or if `CHANGELOG.md` has no entry for the version. You can run it again on the same tag, which replaces the files.
+`v1.2.0-rc1` has the version code 100200001 and `v1.2.0` has 100200099, so a full release always installs over its test releases. That leaves room for 98 test releases per version.
 
 ### One-time signing setup
 
@@ -206,47 +210,13 @@ It stops before building anything, and says why, if you ran it on a branch, if t
 8. Delete `keystore.b64`.
 9. Make a release, using the steps above.
 
-The release job decodes the keystore into a temp file, deletes it after the build, and refuses to attach the APK if its certificate does not match `OFFRAMP_CERT_SHA256`. Only that job gets write access to the repository.
+Now a release can only be signed after you approve it. The build deletes the key from the runner when it is done, and the workflow does not attach an APK whose certificate does not match `OFFRAMP_CERT_SHA256`.
 
-The release job does not use the build cache the other workflows fill, so nothing they ran can end up next to the key. Every action is pinned to a commit.
+## More
 
-Dependabot opens weekly pull requests for Gradle dependencies and Actions. Let CI pass on each before you merge.
+* [CHANGELOG.md](CHANGELOG.md): what changed in each update
+* [maintenance.md](maintenance.md): what to check every couple of months, how to test, and where things are in the code
 
-## Where this build is careful, or differs from the design
+## License
 
-- **Settle check placement.** It runs at the start of the upload job, after the network constraint is met, rather than before the job is queued. The result is the same: nothing is copied until two reads agree.
-- **Checking the staged file.** copyparty's search mode does not return hidden files (checked against copyparty 1.20.26), so the staged upload is verified by up2k itself (the server checks every chunk hash and the final handshake reports nothing missing) plus its size in a `?ls&dots` listing. The search-mode hash check runs after the final move, where the file is visible.
-- **Upload now on a version already there.** If the server already has identical bytes at the stable path, nothing is uploaded or rotated, and history records it as Skipped. Without `-e2d`, the same size and modified time count as identical.
-- **A file Offramp has no record of.** On a new phone, or after clearing the app's data, the current file on the server is archived as `<package>_unknown_0`, and counts as the newest of the old versions when pruning.
-- **Repeated parts.** copyparty (1.20.29) damages a file when two of its chunks are identical and each is sent in pieces, and its own hash check does not notice. Offramp refuses that combination and tells you which Maximum request size avoids it. At the default of 32 MiB it only concerns files over 8 GiB.
-- **Split mismatch.** Splits copied from your phone fit your phone's CPU, screen density and language. On a very different target device an install can fail or miss resources.
-- **Extraction.** Offramp reads `sourceDir` and `splitSourceDirs` with plain file reads. If an app's files cannot be read that way, it is marked failed with a clear message and not retried.
-
-## Hand tests
-
-These need your phone, your server or your GitHub account, so they cannot run in CI:
-
-1. A real Play update with Offramp closed: detection, upload, the new link on the detail screen, and Copy link on the notification.
-2. Overnight and after a reboot, with battery optimization on and then off, to see how late sweeps run.
-3. The full path through your reverse proxy and CrowdSec: a large upload, rotation, both test buttons, and a permission removed on purpose to watch the app pause and resume.
-4. On the target: ObtainX installs from the folder, and a split app's `.apks` installs through your installer. Also how ObtainX logs in to the private folder.
-5. A tagged release: download, sideload, and check the signing digest against this README.
-6. On Android 12 or later: change the wallpaper and toggle dark mode, and check the app follows.
-7. On Android 17, with a server on your home network: Test connection asks for access to local devices, and uploads go through after you allow it.
-
-## Project layout
-
-```
-app/src/main/java/com/mzgszm/apkofframp/
-  core/          pure Kotlin: naming, URLs, up2k client, bundler, settle check, rotation (unit tested on the JVM)
-  data/          Room tables, settings, Keystore-wrapped password
-  system/        reading installed apps, extracting APKs
-  work/          sweep, upload worker, instant mode, boot receiver
-  notify/        channels, notifications, Copy link
-  ui/            Compose screens and theme
-testapp/         tiny app the emulator test installs at two versions
-design/          logo.svg plus generate_icons.py, which writes logo.svg and the launcher,
-                 themed and notification icons from one geometry (needs: pip install shapely)
-tools/           scripts the workflows run: release_notes.sh writes the notes from CHANGELOG.md,
-                 gradle_retry.sh runs Gradle again when a download fails
-```
+MIT. The full text is in [LICENSE](LICENSE).
