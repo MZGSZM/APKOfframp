@@ -1,8 +1,12 @@
 name: CI
 
+# Also runs on a release's tag, called by the Release workflow, and by hand for the checks in maintenance.md.
 on:
   push:
+    branches: ["**"]   # not tags, since the Release workflow tests those
   pull_request:
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,13 +39,16 @@ jobs:
       - name: Install copyparty
         run: python -m pip install --upgrade copyparty
 
-      # The release build is here (unsigned) because shrinking can break an app that is fine in debug,
-      # and the Release workflow only runs once a release is already public.
-      - name: Lint, unit tests, debug and release builds
+      - name: Lint, unit tests and debug build
         env:
           REQUIRE_COPYPARTY: "1"
           COPYPARTY_PYTHON: python
-        run: tools/gradle_retry.sh --stacktrace :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+        run: tools/gradle_retry.sh --stacktrace :app:lintDebug :app:testDebugUnitTest :app:assembleDebug
+
+      # Shrinking can break an app that is fine in debug, and the Release workflow only runs once a release is
+      # already public. So this builds and checks the APK the same way, with a throwaway key.
+      - name: Rehearse the release build
+        run: tools/rehearse_release.sh
 
       - name: Upload debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,9 +1,12 @@
 name: Emulator tests
 
+# Also runs on a release's tag, called by the Release workflow, and by hand for the checks in maintenance.md.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read

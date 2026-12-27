@@ -1,63 +1,70 @@
 #!/usr/bin/env bash
-# Writes a release's notes to stdout: the CHANGELOG.md entry for the version, a line on top if it
-# is a pre-release, and a link to everything since the previous release.
-#
-# Usage: tools/release_notes.sh TAG REPO    (from the repo root, with all tags fetched)
-#   TAG   v1.2.3, or v1.2.3-rc1 for a pre-release, which uses the 1.2.3 entry
-#   REPO  owner/name, for the link
+# Prints a release's title or notes from CHANGELOG.md, in Better Changelogs format.
+# Usage: tools/release_notes.sh title|notes TAG OWNER/REPO
+# Run from the repo root with all tags fetched.
 set -euo pipefail
 export LC_ALL=C
 
 die() {
-	printf '%s\n' "$1" >&2
-	exit 1
+  printf '%s\n' "$1" >&2
+  exit 1
 }
 
-missing=""
+usage="usage: $0 title|notes TAG OWNER/REPO"
+[ "$#" -eq 3 ] || die "$usage"
+[[ $1 = title || $1 = notes ]] || die "$usage"
 for c in awk git; do
-	command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+  command -v "$c" >/dev/null 2>&1 || die "missing command: $c"
 done
-[ -z "$missing" ] || die "Missing commands:$missing"
+mode=$1
+tag=$2
+repo=$3
 
-[ $# -eq 2 ] || die "Usage: $0 TAG REPO"
-tag=$1
-repo=$2
+# Only a release has three or more parts in its header: date, version,
+# description. A version with no -suffix is a full release.
+# title: the header without its date and link. entry: this release's own text.
+# notes: that, plus every entry below it down to the last full release.
+changelog() {
+  awk -v tag="$tag" -v want="$1" '
+    { sub(/\r$/, "") }
+    /^## / {
+      parts = split(substr($0, 4), part, " - ")
+      version = parts >= 3 ? part[2] : ""
+      if (++entries == 1) {
+        if (version != tag) exit
+        if (want == "title") { print version " - " part[3]; exit }
+        next
+      }
+      if (want == "entry" || (version != "" && !index(version, "-"))) exit
+    }
+    entries && (text || $0 != "") { text = 1; print }
+  ' CHANGELOG.md
+}
 
-version=${tag#v}
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "$tag is not like v1.2.3 or v1.2.3-rc1."
-base=${version%%-*}
-[ -f CHANGELOG.md ] || die "There is no CHANGELOG.md here."
+# It has to be the newest entry, since anything above it would ship without
+# being in the notes.
+title=$(changelog title)
+[ -n "$title" ] || die "The newest entry in CHANGELOG.md isn't for $tag. Its header has to look like: ## 2027.10.01 - $tag - Short description"
+[[ $'\n'$(changelog entry) = *$'\n* '* ]] || die "The entry for $tag in CHANGELOG.md is empty."
 
-# From the "## [1.2.3] - 2027-01-15" heading down to the next version or the link list at the end.
-# The brackets come off the heading, since the link they point to is not in the notes.
-entry=$(awk -v ver="$base" '
-	/^## / || /^\[[^]]+\]: / {
-		if (found) exit
-		if (index($0, "## [" ver "] - ") == 1) {
-			found = 1
-			print "## " ver substr($0, length(ver) + 6)
-		}
-		next
-	}
-	found { print }
-' CHANGELOG.md)
-[ -n "$entry" ] || die "CHANGELOG.md has no entry for $base. Add one headed like '## [$base] - 2027-01-15'."
-[[ $entry == *$'\n- '* ]] || die "The CHANGELOG.md entry for $base is empty."
-
-if [ "$version" != "$base" ]; then
-	printf '**Pre-release** of APK Offramp %s, for testing. The notes below are for %s as it stands right now.\n\n' "$base" "$base"
+if [ "$mode" = title ]; then
+  printf '%s\n' "$title"
+  exit
 fi
-printf '%s\n' "$entry"
 
-# The previous release by version order. versionsort.suffix puts 1.2.3-rc1 before 1.2.3. A final
-# release links back to the last final release, a pre-release to whichever tag came right before it.
-final=0
-[ "$version" != "$base" ] || final=1
-prev=$(git -c versionsort.suffix=- tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname |
-	awk -v t="$tag" -v final="$final" '
-		!done && seen && !(final && index($0, "-")) { print; done = 1 }
-		$0 == t { seen = 1 }
-	')
+if [[ $tag = *-* ]]; then
+  base=${tag%%-*}
+  printf '**Pre-release** of %s, for testing.\n\n' "${base#v}"
+fi
+printf '%s\n' "$(changelog notes)"
+
+# versionsort.suffix puts 1.2.0-rc1 before 1.2.0. A full release skips the
+# candidates and compares against the last full release.
+prev=$(git -c versionsort.suffix=- tag --sort=-v:refname | awk -v t="$tag" '
+  !/^v?[0-9]+\.[0-9]+\.[0-9]+/ { next }
+  seen && !done && (index(t, "-") || !index($0, "-")) { print; done = 1 }
+  $0 == t { seen = 1 }
+')
 if [ -n "$prev" ]; then
-	printf '\n**Full changelog**: https://github.com/%s/compare/%s...%s\n' "$repo" "$prev" "$tag"
+  printf '\n**Full changelog**: https://github.com/%s/compare/%s...%s\n' "$repo" "$prev" "$tag"
 fi
