@@ -58,6 +58,7 @@ import com.mzgszm.apkofframp.R
 import com.mzgszm.apkofframp.core.Naming
 import com.mzgszm.apkofframp.data.Settings
 import com.mzgszm.apkofframp.data.ThemeMode
+import com.mzgszm.apkofframp.data.waitsForPassword
 import com.mzgszm.apkofframp.graph
 import com.mzgszm.apkofframp.notify.Channels
 import com.mzgszm.apkofframp.ui.theme.supportsDynamic
@@ -67,7 +68,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(outer: PaddingValues, onEditDestination: (Long) -> Unit) {
+fun SettingsScreen(outer: PaddingValues, onEditDestination: (Long) -> Unit, onImport: () -> Unit) {
     val ctx = LocalContext.current
     val g = ctx.graph
     val scope = rememberCoroutineScope()
@@ -87,6 +88,8 @@ fun SettingsScreen(outer: PaddingValues, onEditDestination: (Long) -> Unit) {
         g.scope.launch { g.settings.update(t); g.repo.applyNetworkSettings() }
     }
 
+    val export = rememberExport(destinations.any { it.passwordEnc != null })
+
     Scaffold(
         modifier = Modifier.insideTabs(outer),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -101,6 +104,7 @@ fun SettingsScreen(outer: PaddingValues, onEditDestination: (Long) -> Unit) {
                         supportingContent = {
                             Text(
                                 d.baseUrl + when {
+                                    d.waitsForPassword -> "\nPassword missing. Tap to add it."
                                     d.authFailed -> "\nLogin refused. Edit it to try again now. Offramp tries again every hour."
                                     d.lastTestSummary != null -> "\n${d.lastTestSummary}"
                                     else -> "\nNot tested yet"
@@ -116,6 +120,20 @@ fun SettingsScreen(outer: PaddingValues, onEditDestination: (Long) -> Unit) {
                     modifier = Modifier.clickable { onEditDestination(0L) },
                     leadingContent = { Icon(painterResource(R.drawable.ic_add), null) },
                 ) { Text(if (destinations.isEmpty()) "Add the default destination" else "Add destination") }
+            }
+
+            item { Header("Backup") }
+            item {
+                ListItem(
+                    modifier = Modifier.clickable(onClick = export),
+                    supportingContent = { Text("Saves these settings, your destinations and your apps to a file") },
+                ) { Text("Export settings") }
+            }
+            item {
+                ListItem(
+                    modifier = Modifier.clickable(onClick = onImport),
+                    supportingContent = { Text("Shows what is in the file before anything changes") },
+                ) { Text("Import settings") }
             }
 
             item { Header("Behavior") }

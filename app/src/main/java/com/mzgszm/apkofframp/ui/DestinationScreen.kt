@@ -1,7 +1,5 @@
 package com.mzgszm.apkofframp.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -54,13 +52,10 @@ import androidx.compose.ui.unit.dp
 import com.mzgszm.apkofframp.R
 import com.mzgszm.apkofframp.core.RemoteConfig
 import com.mzgszm.apkofframp.data.DestinationEntity
+import com.mzgszm.apkofframp.data.waitsForPassword
 import com.mzgszm.apkofframp.graph
-import com.mzgszm.apkofframp.system.LocalNetwork
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Edit or create a destination. id 0 means new. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -123,24 +118,14 @@ fun DestinationScreen(id: Long, onBack: () -> Unit) {
         return fresh
     }
 
-    // Android 17 asks the user before an app may reach a server at home. Asked here, and only for such a server.
-    var answer by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
-    val askLocalNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { answer?.complete(it) }
-    suspend fun mayConnect(): Boolean {
-        val host = RemoteConfig(url, null, RemoteConfig.MIN_REQUEST_BYTES).host
-        if (!withContext(Dispatchers.IO) { g.localNetwork.blocks(host) }) return true
-        val waiting = CompletableDeferred<Boolean>()
-        answer = waiting
-        askLocalNetwork.launch(LocalNetwork.PERMISSION)
-        return waiting.await()
-    }
+    val mayReach = rememberLocalNetworkQuestion()
 
     val runTask: (String, suspend (DestinationEntity) -> String) -> Unit = { label, block ->
         scope.launch {
             busy = true
             result = try {
                 // Asked before saving, since saving starts uploads that were waiting for this destination.
-                val allowed = mayConnect()
+                val allowed = mayReach(RemoteConfig(url, null, RemoteConfig.MIN_REQUEST_BYTES).host)
                 val saved = save()
                 if (allowed) block(saved)
                 else "Saved, but this server is on your local network, and Android blocks that until you allow it in Offramp's app permissions."
@@ -185,7 +170,13 @@ fun DestinationScreen(id: Long, onBack: () -> Unit) {
             OutlinedSecureTextField(
                 state = password,
                 label = { Text("Password") },
-                placeholder = { Text(if (row.passwordEnc != null) "Saved. Leave blank to keep it." else "Optional") },
+                placeholder = {
+                    Text(when {
+                        row.passwordEnc != null -> "Saved. Leave blank to keep it."
+                        row.waitsForPassword -> "Missing since the import"
+                        else -> "Optional"
+                    })
+                },
                 supportingText = { Text("Sent in the PW header. copyparty wants the account password alone, or user:password if the server runs with --usernames.") },
                 modifier = Modifier.fillMaxWidth(),
             )

@@ -64,6 +64,12 @@ data class DestinationEntity(
     val lastTestSummary: String? = null,
 )
 
+/** In [DestinationEntity.authRetryAt]: the destination was imported without its password. */
+const val WAITS_FOR_PASSWORD = Long.MAX_VALUE
+
+/** Nothing is sent to it until the user adds the password, so it does not collect refused logins and get the phone banned. */
+val DestinationEntity.waitsForPassword: Boolean get() = authFailed && authRetryAt == WAITS_FOR_PASSWORD
+
 @Entity(tableName = "versions", indices = [Index("packageName")])
 data class VersionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

@@ -3,6 +3,7 @@ package com.mzgszm.apkofframp
 import com.mzgszm.apkofframp.core.UploadRules
 import com.mzgszm.apkofframp.core.copyparty.AuthFailedException
 import com.mzgszm.apkofframp.data.DestinationEntity
+import com.mzgszm.apkofframp.data.waitsForPassword
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -17,10 +18,11 @@ class DestinationLogin(private val g: Graph) {
         g.dao.setLoginRefused(d.id, System.currentTimeMillis() + UploadRules.RETRY_LOGIN_MS)
 
     fun message(d: DestinationEntity) =
-        "${d.name} refused the login. Check the password. Offramp tries again every hour, or tap Retry."
+        if (d.waitsForPassword) "${d.name} still needs its password. Add it in Settings."
+        else "${d.name} refused the login. Check the password. Offramp tries again every hour, or tap Retry."
 
     /** Tries the login now. Returns null when it works again, or what went wrong. */
-    suspend fun retry(d: DestinationEntity): String? = try {
+    suspend fun retry(d: DestinationEntity): String? = if (d.waitsForPassword) message(d) else try {
         withContext(Dispatchers.IO) { g.repo.publisher(g.repo.remoteFor(d)).checkLogin() }
         g.dao.clearLoginRefused(d.id)
         null

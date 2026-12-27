@@ -62,6 +62,12 @@ class Repo(private val g: Graph) {
                 hashVerify = if (d.id == 0L) null else d.hashVerify,
             )
         )
+        resumeAppsOn(id)
+        return id
+    }
+
+    /** After a destination was edited: re-tests the apps paused on it, and retries the ones that failed. */
+    suspend fun resumeAppsOn(id: Long) {
         for (app in dao.appsFor(id, isDefault = dao.destination(id)?.isDefault == true)) {
             when (app.status) {
                 AppStatus.PAUSED -> retestAndResume(app.packageName)
@@ -69,7 +75,6 @@ class Repo(private val g: Graph) {
                 else -> Unit
             }
         }
-        return id
     }
 
     suspend fun deleteDestination(id: Long) = dao.deleteDestination(id)
@@ -130,27 +135,33 @@ class Repo(private val g: Graph) {
         g.extractor.cleanupAll(pkg)
     }
 
+    /** The folder [app] uploads to, as an address. Null without a usable destination. */
+    suspend fun place(app: AppEntity): String? = runCatching { target(app) }.getOrNull()?.let(::folderLink)
+
+    /** Saves an app's upload settings and returns a line for the snackbar. */
+    suspend fun updateAppSettings(pkg: String, destinationId: Long?, pathOverride: String?, keep: Int?): String {
+        val app = dao.app(pkg) ?: return "App not found"
+        val folder = Naming.cleanFolder(pathOverride)
+        if (destinationId != null) requireNotNull(dao.destination(destinationId)) { "That destination no longer exists" }
+
+        val before = place(app)
+        dao.setAppSettings(pkg, destinationId, folder, keep)
+        return afterSettingsChange(pkg, before)
+    }
+
     /**
-     * Saves an app's upload settings and returns a line for the snackbar.
+     * Acts on settings that were just saved. [before] is the [place] the app uploaded to until then.
      *
      * When the destination or folder changes, the installed version is sent to the new place:
      * any job still headed for the old one is cancelled, and a forced upload replaces it.
      * Without that, a job that had already picked the old destination finished there, and the
      * new destination got nothing until the app's next update.
      */
-    suspend fun updateAppSettings(pkg: String, destinationId: Long?, pathOverride: String?, keep: Int?): String {
-        val app = dao.app(pkg) ?: return "App not found"
-        val folder = pathOverride?.trim()?.trim('/')?.ifEmpty { null }
-        if (folder != null) require(folder.split('/').none { it.trim() == "." || it.trim() == ".." }) { "Folder cannot contain . or .." }
-        if (destinationId != null) requireNotNull(dao.destination(destinationId)) { "That destination no longer exists" }
-
-        val before = runCatching { target(app) }.getOrNull()
-        dao.setAppSettings(pkg, destinationId, folder, keep)
+    suspend fun afterSettingsChange(pkg: String, before: String?): String {
         val updated = dao.app(pkg) ?: return "Saved"
         val after = runCatching { target(updated) }.getOrNull()
 
-        val moved = after != null && (before == null || before.remote.url(before.folder, dir = true) != after.remote.url(after.folder, dir = true))
-        if (!moved) {
+        if (after == null || folderLink(after) == before) {
             if (updated.status == AppStatus.PAUSED) retestAndResume(pkg)
             return "Saved"
         }
