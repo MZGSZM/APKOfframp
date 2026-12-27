@@ -44,7 +44,8 @@ Last checked: not yet
 1. Run the JVM tests: `REQUIRE_COPYPARTY=1 ./gradlew :app:testDebugUnitTest`. It should say `BUILD SUCCESSFUL`. They cover the version rules, naming, bundling and upload client, and they upload to a real copyparty, so they need `pip install copyparty`. Without `REQUIRE_COPYPARTY=1` those are skipped when it's missing. Set `COPYPARTY_PYTHON` if your Python isn't `python3`.
 2. Open a pull request. CI and the emulator tests run on it, and both should pass. To run the emulator tests yourself, use `./gradlew :app:connectedDebugAndroidTest`. The full upload test needs two builds of the test app and a server, and the steps for that are in `.github/workflows/emulator.yml`.
 3. If you changed a table in `data/Entities.kt`, raise the version in `OfframpDb.kt` and add a migration to `Migrations.kt`. WITHOUT ONE, THE APP CRASHES ON EVERY PHONE THAT UPDATES. Commit the new file in `app/schemas` with it.
-4. Add an entry to `CHANGELOG.md`. After a test release is out, a new change goes in a new entry on top, never under the test release.
+4. If you added a setting, or anything else the user can change on a destination or an app, add it to `core/SettingsFile.kt` and `SettingsTransfer.kt` too. Otherwise it gets lost when someone moves to another phone. A test catches a missing setting, but not a missing field of a destination or an app.
+5. Add an entry to `CHANGELOG.md`. After a test release is out, a new change goes in a new entry on top, never under the test release.
 
 CI can't test these, so go through them on a test release before the full one:
 
@@ -54,7 +55,8 @@ CI can't test these, so go through them on a test release before the full one:
 4. On the target device, install a normal app and a split app from the folder with ObtainX. Both should install.
 5. Install the test release over the last full one. Your apps, destinations and history should still be there.
 6. On Android 12 or later, change the wallpaper and turn on dark mode. The app should follow.
-7. On Android 17 with a server on your home network, tap **Test connection**. It should ask for access to local devices, and work once you allow it.
+7. Export the settings with passwords and import them on another phone, or after clearing the app's data. It should ask for your screen lock before the export. Afterwards everything should be back, and nothing should upload again.
+8. On Android 17 with a server on your home network, tap **Test connection**. It should ask for access to local devices, and work once you allow it.
 
 ## Where things are
 
@@ -62,10 +64,11 @@ CI can't test these, so go through them on a test release before the full one:
 app/src/main/java/com/mzgszm/apkofframp/
   core/          pure Kotlin: naming, URLs, up2k client, bundler, settle check, rotation (unit tested on the JVM)
   data/          Room tables and migrations, settings, Keystore-wrapped password
-  system/        reading installed apps, extracting APKs, local network access
+  system/        reading installed apps, extracting APKs, local network access, screen lock, the exported file
   work/          sweep, upload worker, instant mode, boot receiver
   notify/        channels, notifications, Copy link, Retry and Cancel
   ui/            Compose screens and theme
+  SettingsTransfer.kt   export and import; core/SettingsFile.kt has the format and the checks
 testapp/         tiny app the emulator test installs at two versions
 design/          logo.svg plus generate_icons.py, which writes logo.svg and the launcher,
                  themed and notification icons from one geometry (needs: pip install shapely)
