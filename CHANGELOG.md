@@ -2,6 +2,13 @@
 
 Format: [Better Changelogs](https://github.com/NullAngst/Better_Changelogs)
 
+## 2026.12.28 - v1.2.0 - Safer uploads, password fixes, export and import settings - Release [here](https://github.com/MZGSZM/APKOfframp/releases/tag/v1.2.0)
+
+* No changes to the app since v1.2.0-rc2.
+* Changed the README's cosign command, since new cosign versions warn that one of its options is going away. It checks the same things as before.
+
+Why: Testing rc2 turned up nothing to fix.
+
 ## 2026.12.27 - v1.2.0-rc2 - Export and import settings - Release [here](https://github.com/MZGSZM/APKOfframp/releases/tag/v1.2.0-rc2)
 
 * Added Export settings. It saves the app settings, your destinations and your apps to a file, as a backup or to move to another phone. Apps keep their destination, folder, versions kept and last uploaded version, so the other phone does not upload everything again.
