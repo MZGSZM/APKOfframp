@@ -72,7 +72,6 @@ Rotation needs `r`, `w` and `m`, plus `d` unless versions kept is set to "all". 
    ```
    cosign verify-blob-attestation \
      --bundle apkofframp-X.Y.Z.apk.sigstore.json \
-     --new-bundle-format \
      --type slsaprovenance1 \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
      --certificate-identity https://github.com/MZGSZM/APKOfframp/.github/workflows/release.yml@refs/tags/vX.Y.Z \
